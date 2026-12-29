@@ -20,6 +20,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
   if (existsSync(to)) rmSync(to, { recursive: true }); // only what this script made earlier
   const skip = /^(cache|types|diagnostics|build|dev)([\\/]|$)|^trace|^required-server-files|\.map$|\.nft\.json$/;
   cpSync(made, to, { recursive: true, filter: (f) => !skip.test(path.relative(made, f)) });
+  // Every page reads its settings from this file. The folders of this computer in it are not needed and not for others to see.
+  const here = JSON.stringify(root).slice(1, -1), settings = JSON.parse(readFileSync(path.join(made, 'required-server-files.json'), 'utf8').replaceAll(`${here}/frontend`, '.').replaceAll(here, '.'));
+  settings.config.distDir = settings.config.distDirRoot = 'built';
+  writeFileSync(path.join(to, 'required-server-files.json'), JSON.stringify({ ...settings, files: [] }));
   writeFileSync(path.join(to, 'SOURCE'), fingerprint());
   console.log(`Ready: ${path.relative(root, to)}. Commit it together with the change.`);
 }

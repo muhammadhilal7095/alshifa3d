@@ -13,7 +13,7 @@ async function screens(dir: string) {
 
 const sheet = (title: string, text: string, then = '') => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>AL SHIFA</title><body style="font:17px/1.6 system-ui;max-width:36rem;margin:18vh auto;padding:0 1.5rem;color:#10262b"><h1 style="font-size:1.6rem">${title}</h1><p>${text}</p>${then && `<p style="color:#50666c">${then}</p>`}`;
 /** When a host was told to build only the API. */
-const noScreens = (_: any, res: any) => { res.status(503).set('Cache-Control', 'no-store').type('html').send(sheet('The database works, the screens are missing', 'In the hosting panel open the build settings and choose: framework Other, root directory ./ , build command npm run build, entry file server.js. Then deploy again.')); };
+const noScreens = (_: any, res: any) => { res.status(503).set('Cache-Control', 'no-store').type('html').send(sheet('The database works, the screens are missing', 'The folder backend/screens/built was not uploaded. Run node screens.mjs on the computer, push the result to GitHub, then deploy again.')); };
 
 async function empty() {
   const { Db } = await import('./database/db.js'), db = new Db();

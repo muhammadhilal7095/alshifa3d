@@ -8,10 +8,10 @@ Never write a password or a database link in the code or on GitHub. They belong 
 
 | Setting | Value |
 | --- | --- |
-| Root directory | `./` (the top folder, not `backend`) |
+| Root directory | `./` (the top folder). `backend` works too |
 | Framework | Other |
 | Build command | `npm run build` |
-| Entry file, or start command | `server.js`, or `npm start` |
+| Entry file, or start command | `server.js`, or `npm start`. With root directory `backend`: `dist/src/main.js` |
 | Node version | 24.x, or 22.x |
 
 | Environment variable | Value |
@@ -21,6 +21,8 @@ Never write a password or a database link in the code or on GitHub. They belong 
 | `APP_ORIGIN` | the address people open, for example `https://example.com` (www is accepted too) |
 
 No other variable is needed. Use a database that holds nothing else.
+
+The screens are already built, in `backend/screens/built`, because the host may be unable to build them. After a change in `frontend`, run `node screens.mjs` on the computer and commit the result with the change. A test fails when this was forgotten.
 
 ## 2. Records from your computer
 
@@ -38,8 +40,8 @@ To begin with nothing instead, add the variable `ADMIN_PASSWORD` (at least 10 ch
 | --- | --- |
 | "Almost ready" | The database is empty: do step 2, or add `ADMIN_PASSWORD` |
 | "The system could not start", with a reason | Correct the variable it names, then deploy again |
-| "The screens are missing" | The root directory is still `backend`: use the settings in step 1 |
-| An empty 503 page | The program did not run at all: check the root directory and entry file, then the runtime log |
+| "The screens are missing" | The folder `backend/screens/built` was not uploaded: run `node screens.mjs`, commit and push |
+| Hostinger's own "503 Service Unavailable" page | The program did not run at all: check the settings in step 1, deploy again, then read the build log and the runtime log |
 | "Request origin not allowed" | `APP_ORIGIN` is not the address people open |
 
 Uploaded files are kept in `alshifa-files` in the account's home folder, outside the program, so a new deployment should not delete them. Set `STORAGE_DIR` to keep them elsewhere. Upload one file and deploy again to be sure. Back up both the database (phpMyAdmin, **Export**) and this folder.
