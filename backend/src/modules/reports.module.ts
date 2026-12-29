@@ -1,0 +1,237 @@
+import { BadRequestException, Controller, ForbiddenException, Get, Injectable, Module, Param, Query, StreamableFile } from '@nestjs/common';
+import writeXlsxFile from 'write-excel-file/node';
+import { Actor, Can, Me } from '../common/auth';
+import { monthRange, Query as Qs, range, today } from '../common/list';
+import { cents, money, pkr, words } from '../common/money';
+import { pdf } from '../common/pdf';
+import { audit } from '../common/records';
+import { toothText } from '../common/teeth';
+import { Db, Row } from '../database/db';
+import { LedgerModule, LedgerService } from './ledgers.module';
+
+type Col = { key: string; label: string; type?: 'money' | 'date' | 'number'; total?: boolean };
+interface Report { title: string; from: string | null; to: string | null; columns: Col[]; rows: Row[]; totals?: Row; note?: string }
+type Ctx = { from: string; to: string; query: Qs };
+
+const m = (key: string, label: string, total = true): Col => ({ key, label, type: 'money', total });
+const t = (key: string, label: string): Col => ({ key, label });
+const d = (key: string, label: string): Col => ({ key, label, type: 'date' });
+const LIMIT = 10_000;
+
+/** Every figure comes from the shared views (v_revenue, v_cash_movements, v_expense_postings, v_payroll_cost, v_invoice_balances). */
+@Injectable()
+export class ReportsService {
+  constructor(private db: Db, private ledger: LedgerService) {}
+
+  readonly permission: Record<string, string> = {
+    revenue: 'reports.financial', collections: 'reports.financial', outstanding: 'reports.financial', 'doctor-ledger': 'reports.financial', 'patient-ledger': 'reports.financial',
+    expenses: 'reports.financial', 'cash-flow': 'reports.financial', 'profit-loss': 'reports.financial', payroll: 'salary.view', cases: 'reports.operational', treatments: 'reports.operational', appointments: 'reports.operational',
+  };
+
+  async run(name: string, query: Qs): Promise<Report> {
+    if (!Object.hasOwn(this.permission, name)) throw new BadRequestException('Unknown report');
+    const { from, to } = range(query, monthRange()) as { from: string; to: string };
+    const r = await (this as any)[`r_${name.replace('-', '_')}`]({ from, to, query } satisfies Ctx) as Report;
+    if (r.rows.length >= LIMIT) throw new BadRequestException(`This report has more than ${LIMIT} rows. Choose a shorter period.`);
+    if (!r.totals && r.columns.some((c) => c.total)) r.totals = Object.fromEntries(r.columns.filter((c) => c.total).map((c) => [c.key, money(r.rows.reduce((s, x) => s + cents(x[c.key]), 0n))]));
+    return r;
+  }
+  private dept(q: Qs, col: string, params: unknown[]) {
+    if (!q.department) return '';
+    params.push(q.department);
+    return ` AND ${col}=$${params.length}`;
+  }
+
+  async r_revenue({ from, to, query }: Ctx): Promise<Report> {
+    const p: unknown[] = [from, to];
+    const w = this.dept(query, 'department', p);
+    return { title: 'Revenue', from, to, note: 'Billed value of issued invoices, less voids and credit notes on the day they were made. This is not cash received.',
+      columns: [d('date', 'Date'), m('clinic', 'Clinic billed'), m('lab', 'Laboratory billed'), m('reductions', 'Voids & credits'), m('net', 'Net revenue')],
+      rows: await this.db.many(`SELECT revenue_date date, COALESCE(sum(amount) FILTER (WHERE kind='INVOICE' AND department='CLINIC'),0)::numeric(14,2) clinic, COALESCE(sum(amount) FILTER (WHERE kind='INVOICE' AND department='LAB'),0)::numeric(14,2) lab,
+        COALESCE(sum(amount) FILTER (WHERE kind<>'INVOICE'),0)::numeric(14,2) reductions, sum(amount)::numeric(14,2) net FROM v_revenue WHERE revenue_date BETWEEN $1 AND $2${w} GROUP BY 1 ORDER BY 1`, p) };
+  }
+  async r_collections({ from, to, query }: Ctx): Promise<Report> {
+    const p: unknown[] = [from, to];
+    const w = this.dept(query, 'department', p);
+    return { title: 'Collections', from, to, columns: [d('date', 'Date'), t('number', 'Number'), t('payer', 'From / to'), t('department', 'Department'), t('payment_method', 'Method'), m('received', 'Received'), m('refunded', 'Refunded')],
+      rows: await this.db.many(`SELECT * FROM (
+          SELECT c.movement_date date, COALESCE(r.refund_number, p.payment_number) number, COALESCE(dr.full_name, pt.full_name) payer, CASE WHEN p.doctor_id IS NULL THEN 'CLINIC' ELSE 'LAB' END department, c.payment_method, c.cash_in received, c.cash_out refunded
+          FROM v_cash_movements c LEFT JOIN refunds r ON c.kind='REFUND' AND r.id=c.reference_id JOIN payments p ON p.id=COALESCE(r.payment_id, c.reference_id)
+          LEFT JOIN doctors dr ON dr.id=p.doctor_id LEFT JOIN patients pt ON pt.id=p.patient_id WHERE c.kind IN ('PAYMENT','REFUND')) x WHERE date BETWEEN $1 AND $2${w} ORDER BY date, number LIMIT ${LIMIT}`, p) };
+  }
+  async r_outstanding({ query }: Ctx): Promise<Report> {
+    const p: unknown[] = [];
+    const w = this.dept(query, 'i.invoice_type', p);
+    return { title: 'Outstanding balances', from: null, to: today(), note: 'Position today. Advances not yet applied to an invoice are not deducted.',
+      columns: [t('invoice_number', 'Invoice'), d('invoice_date', 'Date'), t('payer', 'Owed by'), t('department', 'Department'), { key: 'days', label: 'Days', type: 'number' }, m('total_amount', 'Total'), m('settled', 'Paid & credited'), m('balance', 'Balance')],
+      rows: await this.db.many(`SELECT i.invoice_number, i.invoice_date, CASE WHEN i.invoice_type='LAB' THEN d.full_name ELSE p.full_name END payer, i.invoice_type department, CURRENT_DATE-i.invoice_date days, i.total_amount, i.total_amount-b.balance settled, b.balance
+        FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id JOIN patients p ON p.id=i.patient_id LEFT JOIN doctors d ON d.id=i.doctor_id WHERE b.balance>0${w} ORDER BY i.invoice_date, i.invoice_number LIMIT ${LIMIT}`, p) };
+  }
+  private async ledgerReport(type: 'DOCTOR' | 'PATIENT', { from, to, query }: Ctx): Promise<Report> {
+    const label = type === 'DOCTOR' ? 'Doctor' : 'Patient', id = query[`${type.toLowerCase()}_id`];
+    if (id) {
+      const l = await this.ledger.get(type, id, { from, to });
+      return { title: `${label} ledger: ${l.party.name}`, from, to, columns: [d('transaction_date', 'Date'), t('description', 'Details'), m('debit', 'Charges'), m('credit', 'Payments & credits'), m('balance', 'Balance', false)],
+        rows: [{ transaction_date: from, description: 'Opening balance', debit: '0.00', credit: '0.00', balance: l.opening_balance }, ...l.entries], totals: { debit: l.total_debit, credit: l.total_credit, balance: l.closing_balance } };
+    }
+    const [table, col, code] = type === 'DOCTOR' ? ['doctors', 'doctor_id', 'doctor_code'] : ['patients', 'patient_id', 'patient_code'];
+    const s = (expr: string, cond: string) => `COALESCE(sum(${expr}) FILTER (WHERE ${cond}),0)::numeric(14,2)`;
+    const inP = 'l.transaction_date >= $1';
+    return { title: `${label} balances`, from, to, columns: [t('code', 'Code'), t('name', label), m('opening', 'Opening'), m('charges', 'Charges'), m('payments', 'Payments'), m('credits', 'Credits'), m('closing', 'Closing')],
+      rows: await this.db.many(`SELECT x.${code} code, x.full_name AS name, ${s('l.debit-l.credit', 'l.transaction_date < $1')} opening, ${s('l.debit-l.credit', `${inP} AND l.transaction_type IN ('INVOICE','INVOICE_VOID')`)} charges,
+        ${s('l.credit-l.debit', `${inP} AND l.transaction_type IN ('PAYMENT','REFUND')`)} payments, ${s('l.credit', `${inP} AND l.transaction_type='CREDIT_NOTE'`)} credits, sum(l.debit-l.credit)::numeric(14,2) closing
+        FROM ledger_entries l JOIN ${table} x ON x.id=l.${col} WHERE l.transaction_date <= $2 GROUP BY x.id ORDER BY closing DESC, x.full_name LIMIT ${LIMIT}`, [from, to]) };
+  }
+  r_doctor_ledger(c: Ctx) { return this.ledgerReport('DOCTOR', c); }
+  r_patient_ledger(c: Ctx) { return this.ledgerReport('PATIENT', c); }
+
+  async r_cases({ from, to, query }: Ctx): Promise<Report> {
+    const p: unknown[] = [from, to]; let w = '';
+    if (query.status) { p.push(query.status); w = ` AND c.status=$${p.length}`; }
+    return { title: 'Laboratory cases', from, to, columns: [t('case_number', 'Case'), d('received_date', 'Received'), t('doctor', 'Doctor'), t('patient', 'Patient'), t('items', 'Items'), t('status', 'Status'), d('expected_delivery_date', 'Due'), d('actual_delivery_date', 'Delivered'), m('value', 'Value')],
+      rows: await this.db.many(`SELECT c.case_number,c.received_date,d.full_name doctor,p.full_name patient,c.status,c.expected_delivery_date,c.actual_delivery_date, string_agg(ci.particulars||' x'||trim_scale(ci.units),', ') items, COALESCE(sum(ci.line_total),0)::numeric(14,2) AS value
+        FROM cases c JOIN doctors d ON d.id=c.doctor_id JOIN patients p ON p.id=c.patient_id LEFT JOIN case_items ci ON ci.case_id=c.id WHERE c.received_date BETWEEN $1 AND $2${w} GROUP BY c.id,d.full_name,p.full_name ORDER BY c.received_date,c.case_number LIMIT ${LIMIT}`, p) };
+  }
+  async r_treatments({ from, to }: Ctx): Promise<Report> {
+    return { title: 'Clinic treatments', from, to, columns: [d('treatment_date', 'Date'), t('patient', 'Patient'), t('doctor', 'Dentist'), t('treatment_name', 'Treatment'), t('tooth_number', 'Tooth'), t('status', 'Status'), m('value', 'Value')],
+      rows: (await this.db.many(`SELECT t.treatment_date,p.full_name patient,d.full_name doctor,t.treatment_name,t.tooth_number,t.status,COALESCE((SELECT sum(line_total) FROM treatment_items WHERE treatment_id=t.id),0)::numeric(14,2) AS value
+        FROM treatments t JOIN patients p ON p.id=t.patient_id JOIN doctors d ON d.id=t.doctor_id WHERE t.treatment_date BETWEEN $1 AND $2 ORDER BY 1 LIMIT ${LIMIT}`, [from, to])).map((r) => ({ ...r, tooth_number: toothText(r.tooth_number) || null })) };
+  }
+  async r_appointments({ from, to }: Ctx): Promise<Report> {
+    return { title: 'Appointments', from, to, columns: [t('appointment_number', 'Number'), d('appointment_date', 'Date'), t('time', 'Time'), t('patient', 'Patient'), t('doctor', 'Dentist'), t('appointment_type', 'Type'), t('status', 'Status')],
+      rows: await this.db.many(`SELECT a.appointment_number,a.appointment_date,to_char(a.start_time,'HH24:MI')||'-'||to_char(a.end_time,'HH24:MI') AS time,p.full_name patient,d.full_name doctor,a.appointment_type,a.status
+        FROM appointments a JOIN patients p ON p.id=a.patient_id LEFT JOIN doctors d ON d.id=a.doctor_id WHERE a.appointment_date BETWEEN $1 AND $2 ORDER BY a.appointment_date,a.start_time LIMIT ${LIMIT}`, [from, to]) };
+  }
+  async r_payroll({ from, to }: Ctx): Promise<Report> {
+    return { title: 'Payroll', from, to, note: 'Payroll periods ending in these dates.', columns: [t('period_name', 'Period'), d('pay_date', 'Salary date'), t('full_name', 'Employee'), m('basic_salary', 'Basic'), m('additions', 'Allowances & bonus'), m('deductions', 'Deductions'), m('advance_deduction', 'Advance recovered'), m('adjustments', 'Adjustments'), m('payable', 'Net payable'), m('paid_amount', 'Paid'), m('balance', 'Balance'), t('payment_status', 'Status')],
+      rows: await this.db.many(`SELECT p.period_name,p.pay_date,e.full_name,s.basic_salary,s.allowances+s.bonus additions,s.deductions,s.advance_deduction,b.adjustments,b.payable,b.paid_amount,b.balance,s.payment_status
+        FROM salary_records s JOIN payroll_periods p ON p.id=s.payroll_period_id JOIN employees e ON e.id=s.employee_id JOIN v_salary_balances b ON b.salary_record_id=s.id WHERE p.end_date BETWEEN $1 AND $2 ORDER BY p.start_date,e.full_name LIMIT ${LIMIT}`, [from, to]) };
+  }
+  async r_expenses({ from, to, query }: Ctx): Promise<Report> {
+    const p: unknown[] = [from, to];
+    const w = this.dept(query, 'v.department', p);
+    return { title: 'Expenses', from, to, note: 'Every saved expense. A voided expense appears again as a negative on the day it was voided.', columns: [d('date', 'Date'), t('expense_number', 'Number'), t('category', 'Category'), t('description', 'Description'), t('department', 'Department'), t('payment_method', 'Method'), t('recorded_by', 'Recorded by'), m('amount', 'Amount')],
+      rows: await this.db.many(`SELECT v.posting_date date,x.expense_number,c.name category,CASE WHEN v.amount<0 THEN 'VOID: ' ELSE '' END||x.description description,v.department,v.payment_method,u.full_name recorded_by,v.amount
+        FROM v_expense_postings v JOIN expenses x ON x.id=v.expense_id JOIN expense_categories c ON c.id=v.category_id LEFT JOIN users u ON u.id=x.created_by WHERE v.posting_date BETWEEN $1 AND $2${w} ORDER BY 1,2 LIMIT ${LIMIT}`, p) };
+  }
+  async r_cash_flow({ from, to }: Ctx): Promise<Report> {
+    const s = (k: string, c: string) => `COALESCE(sum(${c}) FILTER (WHERE kind='${k}'),0)::numeric(14,2)`;
+    return { title: 'Cash flow', from, to, columns: [d('date', 'Date'), m('payments', 'Payments in'), m('refunds', 'Refunds'), m('expenses', 'Expenses'), m('salaries', 'Salaries'), m('advances', 'Salary advances'), m('net', 'Net movement')],
+      rows: await this.db.many(`SELECT movement_date date, ${s('PAYMENT', 'cash_in')} payments, ${s('REFUND', 'cash_out')} refunds, ${s('EXPENSE', 'cash_out')} expenses, ${s('SALARY', 'cash_out')} salaries, ${s('SALARY_ADVANCE', 'cash_out-cash_in')} advances, sum(cash_in-cash_out)::numeric(14,2) net FROM v_cash_movements WHERE movement_date BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1`, [from, to]) };
+  }
+  async r_profit_loss({ from, to }: Ctx): Promise<Report> {
+    const [rev, exp, pay] = await Promise.all([
+      this.db.many("SELECT department, sum(amount) amount FROM v_revenue WHERE revenue_date BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 1", [from, to]),
+      this.db.many('SELECT c.name, sum(v.amount) amount FROM v_expense_postings v JOIN expense_categories c ON c.id=v.category_id WHERE v.posting_date BETWEEN $1 AND $2 GROUP BY 1 ORDER BY 2 DESC', [from, to]),
+      this.db.one('SELECT COALESCE(sum(amount),0) amount FROM v_payroll_cost WHERE cost_date BETWEEN $1 AND $2', [from, to]),
+    ]);
+    const get = (k: string) => rev.find((r) => r.department === k)?.amount ?? '0';
+    const income = cents(get('CLINIC')) + cents(get('LAB'));
+    const cost = exp.reduce((s, r) => s + cents(r.amount), 0n) + cents(pay!.amount);
+    return { title: 'Profit and loss', from, to, note: 'Accrual basis: billed revenue less expenses and salaries (by period end date).', columns: [t('section', 'Section'), t('item', 'Item'), m('amount', 'Amount', false)],
+      rows: [{ section: 'Revenue', item: 'Clinic', amount: money(cents(get('CLINIC'))) }, { section: 'Revenue', item: 'Laboratory', amount: money(cents(get('LAB'))) }, { section: 'Revenue', item: 'Total revenue', amount: money(income), strong: true },
+        ...exp.map((r) => ({ section: 'Costs', item: r.name, amount: money(cents(r.amount)) })), { section: 'Costs', item: 'Salaries', amount: money(cents(pay!.amount)) }, { section: 'Costs', item: 'Total costs', amount: money(cost), strong: true }],
+      totals: { section: 'Result', item: 'Net profit', amount: money(income - cost) } };
+  }
+
+  async dashboard(me: Actor) {
+    const now = today(), month = now.slice(0, 8) + '01';
+    const can = (p: string) => me.permissions.includes(p);
+    const fin = can('reports.financial');
+    const none = Promise.resolve([] as Row[]);
+    const [counts, money_, trend, monthly, methods, expenses, statuses, invoices, payments, patients, cases, appts, due, owing, salary, activity] = await Promise.all([
+      this.db.one(`SELECT (SELECT count(*) FROM patients WHERE status='ACTIVE') patients, (SELECT count(*) FROM cases WHERE status<>'CANCELLED') cases, (SELECT count(*) FROM cases WHERE status NOT IN ('DELIVERED','CANCELLED')) open_cases,
+        (SELECT count(*) FROM doctors WHERE status='ACTIVE') doctors, (SELECT count(*) FROM patients WHERE registration_date BETWEEN $2 AND $1) patients_month, (SELECT count(*) FROM cases WHERE status NOT IN ('DELIVERED','CANCELLED') AND expected_delivery_date<$1) overdue_cases, (SELECT count(*) FROM invoices WHERE status NOT IN ('DRAFT','VOID')) invoices, (SELECT count(*) FROM appointments WHERE appointment_date=$1 AND status NOT IN ('CANCELLED','NO_SHOW')) appointments_today`, [now, month]),
+      fin ? this.db.one(`SELECT (SELECT COALESCE(sum(cash_in-cash_out),0) FROM v_cash_movements WHERE kind IN ('PAYMENT','REFUND') AND movement_date=$1) collected_today,
+        (SELECT COALESCE(sum(cash_in-cash_out),0) FROM v_cash_movements WHERE kind IN ('PAYMENT','REFUND') AND movement_date BETWEEN $2 AND $1) collected_month,
+        (SELECT COALESCE(sum(balance),0) FROM v_invoice_balances) outstanding,
+        (SELECT COALESCE(sum(b.balance),0) FROM v_invoice_balances b JOIN invoices i ON i.id=b.invoice_id WHERE i.invoice_type='LAB') lab_owed,
+        (SELECT COALESCE(sum(cash_in-cash_out),0) FROM v_cash_movements WHERE kind IN ('PAYMENT','REFUND') AND movement_date BETWEEN $2::date-interval '1 month' AND $1::date-interval '1 month') collected_before,
+        (SELECT COALESCE(sum(amount),0) FROM v_expense_postings WHERE posting_date BETWEEN $2::date-interval '1 month' AND $1::date-interval '1 month') expenses_before,
+        (SELECT COALESCE(sum(amount),0) FROM v_revenue WHERE revenue_date BETWEEN $2 AND $1) billed_month,
+        (SELECT COALESCE(sum(amount),0) FROM v_revenue WHERE revenue_date BETWEEN $2::date-interval '1 month' AND $1::date-interval '1 month') billed_before,
+        (SELECT COALESCE(sum(cash_out-cash_in),0) FROM v_cash_movements WHERE kind IN ('SALARY','SALARY_ADVANCE') AND movement_date BETWEEN $2 AND $1) salaries_month, (SELECT COALESCE(sum(unallocated_amount),0) FROM v_payment_balances) advances_held,
+        (SELECT COALESCE(sum(amount),0) FROM v_expense_postings WHERE posting_date BETWEEN $2 AND $1) expenses_month, (SELECT COALESCE(sum(cash_in-cash_out),0) FROM v_cash_movements WHERE movement_date BETWEEN $2 AND $1) net_cash_month`, [now, month]) : null,
+      fin ? this.db.many(`SELECT g::date date, COALESCE(sum(c.cash_in-c.cash_out) FILTER (WHERE c.kind IN ('PAYMENT','REFUND')),0) amount, COALESCE(sum(c.cash_out-c.cash_in) FILTER (WHERE c.kind NOT IN ('PAYMENT','REFUND')),0) spent, COALESCE(sum(c.cash_out-c.cash_in) FILTER (WHERE c.kind='EXPENSE'),0) expenses FROM generate_series($1::date-29,$1::date,'1 day') g LEFT JOIN v_cash_movements c ON c.movement_date=g::date GROUP BY 1 ORDER BY 1`, [now]) : none,
+      fin ? this.db.many(`SELECT to_char(g,'YYYY-MM') AS month, COALESCE(sum(amount) FILTER (WHERE department='CLINIC'),0) clinic, COALESCE(sum(amount) FILTER (WHERE department='LAB'),0) lab FROM generate_series($1::date-interval '11 months',$1::date,'1 month') g LEFT JOIN v_revenue r ON date_trunc('month',r.revenue_date)=g::date GROUP BY g ORDER BY g`, [month]) : none,
+      fin ? this.db.many(`SELECT payment_method name, sum(cash_in-cash_out) amount FROM v_cash_movements WHERE kind IN ('PAYMENT','REFUND') AND movement_date BETWEEN $2 AND $1 GROUP BY 1 ORDER BY 2 DESC`, [now, month]) : none,
+      fin ? this.db.many(`SELECT c.name, sum(v.amount) amount FROM v_expense_postings v JOIN expense_categories c ON c.id=v.category_id WHERE v.posting_date BETWEEN $2 AND $1 GROUP BY 1 HAVING sum(v.amount)<>0 ORDER BY 2 DESC LIMIT 8`, [now, month]) : none,
+      can('cases.view') ? this.db.many("SELECT status AS name, count(*) AS count FROM cases GROUP BY 1") : none,
+      can('invoices.view') ? this.db.many('SELECT i.id,i.invoice_number,i.invoice_type,i.total_amount,i.status,p.full_name patient_name,d.full_name doctor_name FROM invoices i JOIN patients p ON p.id=i.patient_id LEFT JOIN doctors d ON d.id=i.doctor_id WHERE i.issued_at IS NOT NULL ORDER BY i.issued_at DESC LIMIT 6') : none,
+      can('payments.view') ? this.db.many('SELECT p.id,p.payment_number,p.amount,p.payment_method,p.payment_date,COALESCE(d.full_name,pt.full_name) payer_name FROM payments p LEFT JOIN doctors d ON d.id=p.doctor_id LEFT JOIN patients pt ON pt.id=p.patient_id ORDER BY p.created_at DESC LIMIT 6') : none,
+      can('patients.view') ? this.db.many('SELECT id,patient_code,full_name,registration_date FROM patients ORDER BY created_at DESC LIMIT 6') : none,
+      can('cases.view') ? this.db.many('SELECT c.id,c.case_number,c.status,p.full_name patient_name,d.full_name doctor_name FROM cases c JOIN patients p ON p.id=c.patient_id JOIN doctors d ON d.id=c.doctor_id ORDER BY c.created_at DESC LIMIT 6') : none,
+      can('appointments.view') ? this.db.many("SELECT a.id,a.appointment_date,left(a.start_time::text,5) start_time,a.status,p.full_name patient_name,d.full_name doctor_name FROM appointments a JOIN patients p ON p.id=a.patient_id LEFT JOIN doctors d ON d.id=a.doctor_id WHERE a.appointment_date>=$1 AND a.status IN ('SCHEDULED','CONFIRMED','CHECKED_IN') ORDER BY a.appointment_date,a.start_time LIMIT 6", [now]) : none,
+      can('cases.view') ? this.db.many("SELECT c.id,c.case_number,c.status,c.expected_delivery_date,c.expected_delivery_date<CURRENT_DATE overdue,d.full_name doctor_name FROM cases c JOIN doctors d ON d.id=c.doctor_id WHERE c.status NOT IN ('DELIVERED','CANCELLED') ORDER BY c.expected_delivery_date NULLS LAST LIMIT 6") : none,
+      fin ? this.db.many(`SELECT d.id, d.full_name, d.clinic_name, count(*) invoices, sum(b.balance) balance FROM v_invoice_balances b JOIN invoices i ON i.id=b.invoice_id JOIN doctors d ON d.id=i.doctor_id WHERE i.invoice_type='LAB' AND b.balance>0 GROUP BY d.id ORDER BY 5 DESC, 2 LIMIT 5`) : none,
+      can('salary.view') ? this.db.one(`SELECT count(*) people, count(*) FILTER (WHERE s.payment_status='PAID') paid_people, COALESCE(sum(b.payable),0) payable, COALESCE(sum(b.paid_amount),0) paid
+        FROM salary_records s JOIN payroll_periods p ON p.id=s.payroll_period_id JOIN v_salary_balances b ON b.salary_record_id=s.id WHERE $1::date BETWEEN p.start_date AND p.end_date`, [now]) : null,
+      this.activity(can),
+    ]);
+    return { date: now, counts, financial: money_ ?? null, salary: salary ?? null, charts: { collections: trend, revenue: monthly, methods, expenses, case_status: statuses }, recent: { invoices, payments, patients, cases, appointments: appts, deliveries: due, owing, activity } };
+  }
+  /** The latest things that happened, limited to what this person may open. */
+  private activity(can: (p: string) => boolean) {
+    const parts = ([
+      ['cases.view', `SELECT c.created_at at, 'CASE' kind, c.id, 'Order '||c.case_number title, d.full_name||', '||p.full_name name, NULL::numeric amount FROM cases c JOIN doctors d ON d.id=c.doctor_id JOIN patients p ON p.id=c.patient_id WHERE c.status<>'CANCELLED'`],
+      ['invoices.view', `SELECT i.issued_at, 'INVOICE', i.id, 'Invoice '||i.invoice_number, COALESCE(CASE WHEN i.invoice_type='LAB' THEN d.full_name END,p.full_name), i.total_amount FROM invoices i JOIN patients p ON p.id=i.patient_id LEFT JOIN doctors d ON d.id=i.doctor_id WHERE i.issued_at IS NOT NULL AND i.status<>'VOID'`],
+      ['payments.view', `SELECT p.created_at, 'PAYMENT', p.id, 'Payment '||p.payment_number, COALESCE(d.full_name,pt.full_name), p.amount FROM payments p LEFT JOIN doctors d ON d.id=p.doctor_id LEFT JOIN patients pt ON pt.id=p.patient_id`],
+      ['patients.view', `SELECT created_at, 'PATIENT', id, 'Patient registered', full_name, NULL FROM patients`],
+      ['doctors.view', `SELECT created_at, 'DOCTOR', id, 'Doctor added', full_name, NULL FROM doctors`],
+      ['expenses.view', `SELECT e.created_at, 'EXPENSE', e.id, 'Expense, '||c.name, e.description, e.amount FROM expenses e JOIN expense_categories c ON c.id=e.category_id WHERE e.status<>'VOID'`],
+      ['salary.view', `SELECT a.created_at, 'ADVANCE', a.id, 'Advance salary', e.full_name, a.amount FROM salary_advances a JOIN employees e ON e.id=a.employee_id`],
+    ] as [string, string][]).filter(([p]) => can(p)).map(([, q]) => `(${q} ORDER BY 1 DESC LIMIT 6)`);
+    return parts.length ? this.db.many(`${parts.join(' UNION ALL ')} ORDER BY 1 DESC LIMIT 6`) : Promise.resolve([] as Row[]);
+  }
+}
+
+const cell = (c: Col, v: unknown) => (v === null || v === undefined || v === '' ? '' : c.type === 'money' ? pkr(v as string) : ['payment_method', 'department', 'status'].includes(c.key) ? words(String(v)) : String(v));
+
+@Controller('reports')
+class ReportsController {
+  constructor(private reports: ReportsService, private db: Db) {}
+  private allow(me: Actor, name: string) {
+    const p = Object.hasOwn(this.reports.permission, name) ? this.reports.permission[name] : undefined;
+    if (!p) throw new BadRequestException('Unknown report');
+    if (!me.permissions.includes(p)) throw new ForbiddenException('You do not have permission to see this report');
+  }
+  @Can('dashboard.view') @Get('dashboard') dashboard(@Me() me: Actor) { return this.reports.dashboard(me); }
+
+  /** ?report=revenue&format=xlsx|csv|pdf plus the report's own filters */
+  @Can('reports.financial', 'reports.operational', 'salary.view') @Get('export')
+  async export(@Me() me: Actor, @Query() query: Qs) {
+    const name = query.report ?? '', format = query.format ?? 'xlsx';
+    this.allow(me, name);
+    const r = await this.reports.run(name, query);
+    await audit(this.db, me, 'EXPORT', 'reports', 'report', null, null, { report: name, format, from: r.from, to: r.to });
+    const rows = r.totals ? [...r.rows, { [r.columns[0].key]: 'Total', ...r.totals }] : r.rows;
+    const file = `${name}-${r.from ?? ''}${r.from ? '-to-' : ''}${r.to ?? ''}`;
+    if (format === 'pdf') {
+      const weight = (c: Col) => (c.type === 'money' ? 1.15 : c.type === 'date' ? 1.2 : c.type || ['department', 'payment_method', 'status'].includes(c.key) ? 0.95 : 1.25), sum = r.columns.reduce((s, c) => s + weight(c), 0);
+      return pdf(this.db, me, { type: 'REPORT', title: r.title, number: undefined, left: [['From', r.from ?? '-'], ['To', r.to]], right: [['Generated', today()], ['By', me.full_name]],
+        columns: r.columns.map((c) => ({ key: c.key, label: c.label, width: weight(c) / sum, align: c.type === 'money' || c.type === 'number' ? 'right' as const : 'left' as const })),
+        rows: rows.map((x, i) => { const strong = !!r.totals && i === rows.length - 1; return { strong, ...Object.fromEntries(r.columns.map((c) => [c.key, strong && x[c.key as never] === undefined ? '' : cell(c, x[c.key as never])])) }; }), notes: r.note, signatures: ['@authorized'] });
+    }
+    if (format === 'csv') {
+      // A leading = + - @ in text would run as a formula when opened in Excel.
+      const esc = (c: Col, v: unknown) => { let s = v === null || v === undefined ? '' : String(v); if (!c.type && /^[=+\-@\t\r]/.test(s)) s = `'${s}`; return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
+      const body = [r.columns.map((c) => c.label).join(','), ...rows.map((x) => r.columns.map((c) => esc(c, x[c.key as never])).join(','))].join('\r\n');
+      return new StreamableFile(Buffer.from('\ufeff' + body), { type: 'text/csv; charset=utf-8', disposition: `attachment; filename="${file}.csv"` });
+    }
+    if (format !== 'xlsx') throw new BadRequestException('format must be xlsx, csv or pdf');
+    const data = [
+      r.columns.map((c) => ({ value: c.label, fontWeight: 'bold' as const })),
+      ...rows.map((x, i) => r.columns.map((c) => {
+        const v = x[c.key as never] as unknown, fontWeight = r.totals && i === rows.length - 1 ? 'bold' as const : undefined;
+        if (v === null || v === undefined || v === '') return null;
+        return (c.type === 'money' || c.type === 'number') && !Number.isNaN(Number(v)) ? { value: Number(v), type: Number, format: c.type === 'money' ? '#,##0.00' : '0', fontWeight } : { value: String(v), type: String, fontWeight };
+      })),
+    ];
+    const buf = await writeXlsxFile(data as any, { sheet: r.title.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31), columns: r.columns.map((c) => ({ width: c.type ? 16 : 24 })) } as any).toBuffer();
+    return new StreamableFile(buf, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', disposition: `attachment; filename="${file}.xlsx"` });
+  }
+  @Can('reports.financial', 'reports.operational', 'salary.view') @Get(':name')
+  async report(@Me() me: Actor, @Param('name') name: string, @Query() query: Qs) { this.allow(me, name); return this.reports.run(name, query); }
+}
+@Module({ imports: [LedgerModule], controllers: [ReportsController], providers: [ReportsService] })
+export class ReportsModule {}

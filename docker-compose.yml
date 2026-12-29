@@ -1,0 +1,26 @@
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment: { POSTGRES_USER: alshifa, POSTGRES_DB: alshifa, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env}" }
+    volumes: ["db:/var/lib/postgresql"]
+    ports: ["127.0.0.1:5432:5432"] # local only, for backups
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "alshifa"], interval: 5s, retries: 20 }
+  api:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: "postgres://alshifa:${POSTGRES_PASSWORD}@db:5432/alshifa"
+      APP_ORIGIN: "${APP_ORIGIN:?set it in .env}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      SMTP_URL: "${SMTP_URL:-}"
+      MAIL_FROM: "${MAIL_FROM:-}"
+      TRUST_PROXY: "loopback, uniquelocal"
+    volumes: ["files:/data/files"]
+  web:
+    build: { context: ./frontend, args: { API_URL: "http://api:4000" } }
+    restart: unless-stopped
+    depends_on: [api]
+    ports: ["127.0.0.1:3000:3000"] # Nginx adds HTTPS in front
+volumes: { db: {}, files: {} }

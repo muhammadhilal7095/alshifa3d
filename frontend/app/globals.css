@@ -1,0 +1,68 @@
+@import 'tailwindcss';
+@theme {
+  --font-sans: var(--font-figtree), 'Segoe UI', system-ui, sans-serif; --font-display: var(--font-anton), Impact, sans-serif;
+  --radius-md: 6px; --radius-lg: 8px; --radius-xl: 12px; --radius-2xl: 16px;
+  --color-canvas: #f0f5f6; --color-surface: #ffffff; --color-line: #d6e2e4; --color-ink: #10262b; --color-muted: #50666c;
+  --color-brand: #0b6e75; --color-brand-dark: #07505a; --color-brand-soft: #e1f1f1;
+  --color-good: #17713b; --color-good-soft: #e4f4ea; --color-warn: #8a5300; --color-warn-soft: #fdf0d8; --color-bad: #b3261e; --color-bad-soft: #fce8e6; --color-info: #1d5fae; --color-info-soft: #e5effb;
+}
+body { background: var(--color-canvas) linear-gradient(#e6f0f1, var(--color-canvas) 420px) no-repeat; color: var(--color-ink); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+button, [role='button'], summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+dialog::backdrop { background: rgb(6 47 55 / 0.55); }
+/* Things open softly: popups, menus, pages and lists */
+.popup[open] { animation: pop 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.popup[open]::backdrop { animation: appear 0.26s ease-out; }
+.drop { animation: drop 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.page { animation: rise 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.book tbody { animation: appear 0.25s ease-out; }
+.soon { animation: appear 0.2s ease-out 0.12s backwards; }
+@keyframes pop { from { opacity: 0; transform: translateY(14px) scale(0.97); } }
+@keyframes drop { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes appear { from { opacity: 0; } }
+.num { font-variant-numeric: tabular-nums; }
+td.num { white-space: nowrap; }
+/* Ruled like an account book */
+.book th { background: var(--color-brand); color: #fff; }
+.book thead th:not(:last-child) { border-right-color: rgb(255 255 255 / 0.22); }
+.book tbody tr:nth-child(even) { background-color: #f8fbfb; }
+.book :is(th, td):not(:last-child) { border-right: 1px solid var(--color-line); }
+/* The sheet on screen is black and white, as it prints */
+.paper { --color-brand: #000000; --color-brand-soft: #ececec; }
+.raised { box-shadow: 0 1px 2px rgb(7 60 68 / 0.06), 0 6px 18px rgb(7 60 68 / 0.06); }
+/* The band at the top of every page */
+.band { position: relative; border: 1px solid #c4dfe0; border-radius: 16px; background: linear-gradient(112deg, #ffffff 30%, #d3eceb); }
+/* A figure card carries a little of its picture's colour */
+.figure { background: linear-gradient(155deg, #ffffff 55%, color-mix(in srgb, var(--tint, #fff) 70%, #fff)); }
+/* Coloured picture tiles */
+.tile { display: grid; place-items: center; flex-shrink: 0; background: var(--tint); color: var(--hue); }
+.hue-teal, .hues > :nth-child(5n + 1) { --hue: #0b6e75; --tint: #d9f0ef; }
+.hue-blue, .hues > :nth-child(5n + 2) { --hue: #1f5fc0; --tint: #e0ebfc; }
+.hue-violet, .hues > :nth-child(5n + 3) { --hue: #6a43b8; --tint: #ece5fa; }
+.hue-amber, .hues > :nth-child(5n + 4) { --hue: #945a00; --tint: #fdeccb; }
+.hue-pink, .hues > :nth-child(5n + 5) { --hue: #a32c6c; --tint: #fbe3ef; }
+.hue-alert, .hues > .hue-alert { --hue: var(--color-bad); --tint: #fce3e0; }
+.book td:first-child { min-width: 112px; }
+.control { width: 100%; border: 1px solid #b9cbce; background: #fff; border-radius: 8px; padding: 6px 10px; min-height: 38px; }
+.control:focus { outline: 2px solid var(--color-brand); outline-offset: -1px; border-color: transparent; }
+.control:disabled { background: var(--color-canvas); color: var(--color-muted); }
+select.control { appearance: none; padding-right: 30px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%235b6280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E") no-repeat right 9px center; }
+.control[aria-invalid='true'] { border-color: var(--color-bad); }
+@media (max-width: 640px) { .control { font-size: 16px; min-height: 42px; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+/* On a phone every line of a list becomes a small card, so nothing is cut off at the side */
+@media (max-width: 639px) {
+  .cards, .cards tbody { display: block; }
+  .cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .cards tr { display: block; padding: 12px 16px; }
+  .cards td, .cards td:not(:last-child) { display: flex; align-items: baseline; justify-content: space-between; gap: 20px; padding: 3px 0; border: 0; text-align: right; }
+  .cards td::before { content: attr(data-head); flex-shrink: 0; color: var(--color-muted); font-weight: 400; }
+  .cards td:first-child { padding-bottom: 6px; text-align: left; font-size: 15px; }
+  .cards td:first-child::before, .cards td[data-empty] { display: none; }
+  .cards td[data-head='Actions'] { align-items: center; margin-bottom: -6px; }
+}
+.wait { border-radius: 6px; background: #dfeaeb; animation: wait 1.3s ease-in-out infinite alternate; }
+@keyframes wait { to { opacity: 0.45; } }
+@media (min-width: 640px) and (max-width: 1279px) { .cards :is(th, td) { padding-left: 10px; padding-right: 10px; } .cards td:first-child { min-width: 92px; } }

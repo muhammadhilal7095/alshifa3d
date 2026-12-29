@@ -1,0 +1,25 @@
+'use client';
+import { Plus } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useState } from 'react';
+import { DailyExpenses } from '@/components/daily-expenses';
+import { ExpenseForm } from '@/components/expense';
+import { FieldDef, FormModal } from '@/components/form';
+import { ListView, Two } from '@/components/list';
+import { PrintBar } from '@/components/print-bar';
+import { DeleteDialog, Doomed, doomed, RowActions } from '@/components/record-actions';
+import { Badge, Button, Card, PageHeader, Table, Tabs } from '@/components/ui';
+import { Row, useGet } from '@/lib/api';
+import { fdate, label, pkr } from '@/lib/format';
+import { useMe } from '@/lib/me';
+const CAT: FieldDef[] = [{ name: 'name', label: 'Name', required: true }, { name: 'description', label: 'Description', type: 'textarea' }, { name: 'is_active', label: 'In use', type: 'check' }], VENDOR: FieldDef[] = [{ name: 'vendor_name', label: 'Name', required: true }, { name: 'phone', label: 'Phone', half: true }, { name: 'email', label: 'Email', half: true }, { name: 'address', label: 'Address', type: 'textarea' }];
+export default function Expenses() {
+  const { can } = useMe(), router = useRouter(), manage = can('expenses.manage'), [tab, setTab] = useState(useSearchParams().get('status') ? 'expenses' : 'daily'), [m, setM] = useState<{ r?: Row } | null>(null), [copy, setCopy] = useState<Row | null>(null), [del, setDel] = useState<Doomed | null>(null); const { data: cats } = useGet<Row[]>('/expense-categories'), { data: methods } = useGet<string[]>('/payments/methods'), close = () => setM(null);
+  return <><PageHeader title="Expenses" sub="Money spent. Each expense counts in the reports as soon as you save it.">{manage && tab !== 'daily' && <Button onClick={() => setM({})}><Plus size={17} />{tab === 'expenses' ? 'Add expense' : tab === 'vendors' ? 'Add vendor' : 'Add category'}</Button>}</PageHeader><Tabs value={tab} onChange={setTab} tabs={[['daily', 'Daily expenses'], ['expenses', 'All expenses'], ['vendors', 'Vendors'], ['categories', 'Categories']]} />
+    {tab === 'daily' && <DailyExpenses />}
+    {tab === 'expenses' && <ListView key="x" path="/expenses" href={(r) => `/expenses/${r.id}`} empty="No expenses yet." quickDates actions={(f, total) => <PrintBar filters={f} total={total} url="/expenses/print" one="expense" many="expenses" />} filters={[{ name: 'status', label: 'Status', options: [{ value: 'APPROVED', label: 'Recorded' }, { value: 'VOID', label: 'Deleted' }] }, { name: 'category_id', label: 'Category', options: (cats ?? []).map((c) => ({ value: c.id, label: c.name })) }, { name: 'department', label: 'Department', options: ['CLINIC', 'LAB', 'SHARED'] }, { name: 'payment_method', label: 'Paid by', options: methods ?? [] }, { name: 'vendor_id', label: 'Vendor', pick: 'vendor' }, { name: 'from', label: 'From', date: true }, { name: 'to', label: 'To', date: true }]} columns={[{ head: 'Expense', cell: (r) => <Two a={r.expense_number} b={fdate(r.expense_date)} /> }, { head: 'Description', cell: (r) => <Two a={<span className="line-clamp-2 max-w-72 font-normal">{r.description}</span>} b={r.vendor_name} /> }, { head: 'Category', cell: (r) => <Two a={r.category_name} b={label(r.department)} /> }, { head: 'Method', cell: (r) => label(r.payment_method) }, { head: 'Status', cell: (r) => (r.status === 'VOID' ? <Badge value="VOID" /> : <Badge tone="good">Recorded</Badge>) }, { head: 'Amount', right: true, cell: (r) => pkr(r.amount) }, ...(manage ? [{ head: 'Actions', cell: (r: Row) => <RowActions name={r.description} onCopy={() => setCopy(r)} onDelete={can('expenses.approve') && r.status !== 'VOID' ? () => setDel(doomed.expense(r)) : undefined} /> }] : [])]} />}
+    {copy && <ExpenseForm copy={copy} onClose={() => setCopy(null)} />}{del && <DeleteDialog item={del} onClose={() => setDel(null)} />}
+    {tab === 'vendors' && <ListView key="v" path="/vendors" onRow={manage ? (r) => setM({ r }) : undefined} empty="No vendors yet." columns={[{ head: 'Vendor', cell: (r) => r.vendor_name }, { head: 'Phone', cell: (r) => r.phone }, { head: 'Email', cell: (r) => r.email }, { head: 'Address', cell: (r) => r.address }]} />}
+    {tab === 'categories' && <Card flush><Table head={['Category', 'Description', 'Status', '']}>{(cats ?? []).map((c) => <tr key={c.id}><td>{c.name}</td><td>{c.description ?? '-'}</td><td><Badge tone={c.is_active ? 'good' : 'none'}>{c.is_active ? 'In use' : 'Off'}</Badge></td><td className="text-right">{manage && <Button small variant="ghost" onClick={() => setM({ r: c })}>Edit</Button>}</td></tr>)}</Table></Card>}
+    {m && tab === 'expenses' && <ExpenseForm onClose={close} onDone={(r) => router.push(`/expenses/${r.id}`)} />}{m && tab !== 'expenses' && <FormModal title={`${m.r ? 'Edit' : 'Add'} ${tab === 'vendors' ? 'vendor' : 'category'}`} path={`/${tab === 'vendors' ? 'vendors' : 'expense-categories'}${m.r ? `/${m.r.id}` : ''}`} method={m.r ? 'patch' : 'post'} initial={m.r ?? { is_active: true }} fields={tab === 'vendors' ? VENDOR : CAT} onClose={close} />}</>;
+}

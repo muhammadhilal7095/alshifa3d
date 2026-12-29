@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+**/.next
+.dev-db
+storage
+.env
+.git
+database/backups
