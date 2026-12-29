@@ -18,7 +18,7 @@ Generated from `backend/src/common/permissions.ts`.
 | View treatment records (`treatments.view`) | Yes | Yes | Yes |  | Yes |  | Yes |
 | Record and edit treatments (`treatments.manage`) | Yes |  |  |  | Yes |  |  |
 | View laboratory cases (`cases.view`) | Yes | Yes | Yes | Yes | Yes |  | Yes |
-| Create cases and move them through production (`cases.manage`) | Yes |  |  | Yes |  |  |  |
+| Create, change and cancel cases (`cases.manage`) | Yes |  |  | Yes |  |  |  |
 | View the service catalogue (`services.view`) | Yes | Yes | Yes | Yes | Yes |  | Yes |
 | Change services and default prices (`services.manage`) | Yes |  |  |  |  |  |  |
 | View invoices (`invoices.view`) | Yes | Yes | Yes |  |  |  |  |

@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Module, Param, Patch, Post, Query } from '@nestjs/common';
 import { Actor, Can, Me } from '../common/auth';
-import { list, Query as Qs } from '../common/list';
+import { list, Query as Qs, today } from '../common/list';
 import { dropFiles } from '../common/files';
 import { audit, find, nextNumber, remove } from '../common/records';
 import { email, name, optDate, phone, text, v, z } from '../common/validation';
@@ -72,7 +72,7 @@ class DoctorsController {
   @Can('ledgers.view') @Get(':id/summary')
   async summary(@Param('id') id: string) {
     await find(this.db, 'doctors', id, 'Doctor');
-    const c = await this.db.one("SELECT count(*) total_cases, count(*) FILTER (WHERE status NOT IN ('DELIVERED','CANCELLED')) open_cases FROM cases WHERE doctor_id=$1", [id]);
+    const c = await this.db.one("SELECT count(*) total_cases, count(*) FILTER (WHERE received_date BETWEEN $2 AND $3) cases_month FROM cases WHERE doctor_id=$1 AND status<>'CANCELLED'", [id, `${today().slice(0, 7)}-01`, today()]);
     return { ...c, ...(await this.ledger.totals('DOCTOR', id)) };
   }
 }

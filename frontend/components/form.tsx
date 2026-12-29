@@ -61,7 +61,8 @@ export function Picker({ kind, value, text, onPick, onAdd, onLeave, id, disabled
 }
 export function MethodSelect({ value, onChange, ...p }: { value: string; onChange: (v: string) => void; id?: string; 'aria-label'?: string }) {
   const { data } = useGet<string[]>('/payments/methods');
-  useEffect(() => { if (!value && data?.length) onChange(data[0]); }, [data, value]); // eslint-disable-line
+  // After every change, so fast typing in another field cannot leave the first method shown but not chosen.
+  useEffect(() => { if (!value && data?.length) onChange(data[0]); }); // eslint-disable-line
   return <select {...p} className="control" value={value} onChange={(e) => onChange(e.target.value)}>{(data ?? []).map((m) => <option key={m} value={m}>{label(m)}</option>)}</select>;
 }
 

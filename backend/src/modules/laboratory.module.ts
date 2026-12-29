@@ -6,7 +6,7 @@ import { list, printable, Query as Qs, today, usedFilters } from '../common/list
 import { cents, money, pkr, words } from '../common/money';
 import { renderOrder } from '../common/order-slip';
 import { pdf } from '../common/pdf';
-import { audit, find, findActive, idempotent, nextNumber, notify, remove } from '../common/records';
+import { audit, find, findActive, idempotent, nextNumber, remove } from '../common/records';
 import { method, name, optAmount, optDate, optUuid, phone, quantity, text, uuid, v, z } from '../common/validation';
 import { Db, Q, Row } from '../database/db';
 import { createInvoice, issueInvoice } from './invoices.module';
@@ -25,17 +25,12 @@ const create = z.object({ ...fields, patient_id: optUuid, new_patient: z.object(
   account: z.object({ received: optAmount, payment_method: z.preprocess((x) => x || undefined, method.optional()) }).nullish() })
   .refine((b) => !b.patient_id !== !b.new_patient, { path: ['patient_id'], message: 'Choose a patient, or enter a new one' });
 const update = z.object(fields).omit({ patient_id: true, doctor_id: true }).partial();
-export const CASE_FLOW: Record<string, string[]> = {
-  NEW: ['IN_PROGRESS', 'ON_HOLD', 'CANCELLED'], IN_PROGRESS: ['TRIAL', 'READY', 'ON_HOLD', 'CANCELLED'], ON_HOLD: ['IN_PROGRESS', 'CANCELLED'],
-  TRIAL: ['IN_PROGRESS', 'READY', 'ON_HOLD', 'CANCELLED'], READY: ['DELIVERED', 'IN_PROGRESS'], DELIVERED: ['IN_PROGRESS'], CANCELLED: [],
-};
-const status = z.object({ status: z.enum(Object.keys(CASE_FLOW) as [string, ...string[]]), remarks: text(), delivery_date: optDate });
+const cancel = z.object({ status: z.literal('CANCELLED'), remarks: text() });
 const SELECT = `c.*, p.full_name patient_name, p.patient_code, d.full_name doctor_name, d.clinic_name,
   COALESCE((SELECT sum(line_total) FROM case_items ci WHERE ci.case_id=c.id),0)::numeric(14,2) total,
   (SELECT string_agg(particulars,', ' ORDER BY position) FROM case_items ci WHERE ci.case_id=c.id) items_summary,
   (SELECT string_agg(tooth_number,', ' ORDER BY position) FROM case_items ci WHERE ci.case_id=c.id) teeth,
-  EXISTS (SELECT 1 FROM invoices i WHERE i.case_id=c.id AND i.status<>'VOID') invoiced,
-  (c.status NOT IN ('DELIVERED','CANCELLED') AND c.expected_delivery_date < CURRENT_DATE) overdue`;
+  EXISTS (SELECT 1 FROM invoices i WHERE i.case_id=c.id AND i.status<>'VOID') invoiced`;
 const FROM = 'cases c JOIN patients p ON p.id=c.patient_id JOIN doctors d ON d.id=c.doctor_id';
 
 @Controller('cases')
@@ -54,7 +49,7 @@ class CasesController {
   }
   private async editable(q: Q, id: string) {
     const c = await find(q, 'cases', id, 'Case', true);
-    if (['DELIVERED', 'CANCELLED'].includes(c.status)) throw new UnprocessableEntityException('Items of a delivered or cancelled case cannot be changed');
+    if (c.status === 'CANCELLED') throw new UnprocessableEntityException('Items of a cancelled case cannot be changed');
     if (await q.one("SELECT 1 FROM invoices WHERE case_id=$1 AND status<>'VOID'", [id])) throw new UnprocessableEntityException('This case is already invoiced, so its items cannot be changed');
     return c;
   }
@@ -63,22 +58,19 @@ class CasesController {
   all(@Query() query: Qs, max?: number) {
     return list(this.db, query, {
       select: SELECT, from: FROM, search: ['c.case_number', 'p.full_name', 'd.full_name', 'd.clinic_name'], filters: { status: 'c.status', doctor_id: 'c.doctor_id', patient_id: 'c.patient_id', priority: 'c.priority' }, date: 'c.received_date',
-      where: query.overdue === 'true' ? ["c.status NOT IN ('DELIVERED','CANCELLED') AND c.expected_delivery_date < CURRENT_DATE"] : [],
       sort: { received_date: 'c.received_date', expected_delivery_date: 'c.expected_delivery_date', case_number: 'c.case_number' }, defaultSort: 'c.received_date DESC, c.case_number DESC',
     }, max);
   }
-  @Can('cases.view') @Get('pending') pending(@Query() query: Qs, max?: number) { return this.all({ sortBy: 'expected_delivery_date', sortOrder: 'asc', ...query, status: 'NEW,IN_PROGRESS,ON_HOLD,TRIAL,READY' }, max); }
-  @Can('cases.view') @Get('delivered') delivered(@Query() query: Qs, max?: number) { return this.all({ ...query, status: 'DELIVERED' }, max); }
-  /** Prints the cases the list filters show; ?view=pending or delivered for those tabs. */
+  /** Prints the cases the list filters show. */
   @Can('cases.view') @Get('print')
   async printMany(@Me() me: Actor, @Query() query: Qs) {
-    const items = await printable(query, 'cases', (q, max) => (query.view === 'pending' ? this.pending(q, max) : query.view === 'delivered' ? this.delivered(q, max) : this.all(q, max)));
+    const items = await printable(query, 'cases', (q, max) => this.all(q, max));
     const sum = (xs: Row[]) => xs.reduce((n, c) => n + cents(c.total), 0n), live = items.filter((c) => c.status !== 'CANCELLED'), billed = live.filter((c) => c.invoiced);
     return pdf(this.db, me, {
-      type: 'CASE_LIST', lab: true, title: query.view === 'pending' ? 'Cases in Work' : query.view === 'delivered' ? 'Delivered Cases' : 'Case List', left: [['Received from', query.from || 'First case'], ['To', query.to || today()]],
-      right: [...usedFilters(query, [['status', 'Status', words(query.status ?? '')], ['overdue', 'Due', 'Overdue only'], ['priority', 'Priority', words(query.priority ?? '')], ['doctor_id', 'Doctor', items[0].doctor_name], ['patient_id', 'Patient', items[0].patient_name]]), ['Printed', today()]],
+      type: 'CASE_LIST', lab: true, title: 'Case List', left: [['Received from', query.from || 'First case'], ['To', query.to || today()]],
+      right: [...usedFilters(query, [['status', 'Status', words(query.status ?? '')], ['priority', 'Priority', words(query.priority ?? '')], ['doctor_id', 'Doctor', items[0].doctor_name], ['patient_id', 'Patient', items[0].patient_name]]), ['Printed', today()]],
       columns: [{ label: 'Case', key: 'case_number', width: 0.12 }, { label: 'Received', key: 'received_date', width: 0.13 }, { label: 'Doctor', key: 'doctor_name', width: 0.16 }, { label: 'Patient', key: 'patient_name', width: 0.14 }, { label: 'Work', key: 'items_summary', width: 0.18 }, { label: 'Due', key: 'expected_delivery_date', width: 0.13 }, { label: 'Value', key: 'v', width: 0.14, align: 'right' }],
-      rows: items.map((c) => ({ ...c, items_summary: `${c.items_summary ?? '-'}\n${words(c.status)}`, v: pkr(c.total) })),
+      rows: items.map((c) => ({ ...c, items_summary: `${c.items_summary ?? '-'}${c.status === 'CANCELLED' ? '\nCancelled' : ''}`, v: pkr(c.total) })),
       totals: [['Cases', String(live.length)], ['Invoiced', pkr(money(sum(billed)))], ['Not invoiced yet', pkr(money(sum(live) - sum(billed)))], ['Total value', pkr(money(sum(live))), true]], notes: live.length < items.length ? 'Cancelled cases are listed but not counted in the totals.' : null,
     });
   }
@@ -86,16 +78,15 @@ class CasesController {
   @Can('cases.view') @Get(':id')
   async one(@Param('id') id: string): Promise<Row> {
     await find(this.db, 'cases', id, 'Case');
-    const [c, items, attachments, history, bills] = await Promise.all([
+    const [c, items, attachments, bills] = await Promise.all([
       this.db.one(`SELECT ${SELECT} FROM ${FROM} WHERE c.id=$1`, [id]),
       this.db.many('SELECT ci.*, s.service_name FROM case_items ci LEFT JOIN services s ON s.id=ci.service_id WHERE case_id=$1 ORDER BY position, particulars', [id]),
       this.db.many('SELECT id,file_name,mime_type,file_size,created_at FROM case_attachments WHERE case_id=$1 ORDER BY created_at', [id]),
-      this.history(id),
       this.db.many("SELECT i.id, i.invoice_number, i.total_amount, b.paid_amount, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE i.case_id=$1 AND i.issued_at IS NOT NULL AND i.status<>'VOID' ORDER BY i.invoice_number", [id]),
     ]);
     const add = (k: string) => money(bills.reduce((n, i) => n + cents(i[k]), 0n));
     const bill = bills.length ? { id: bills[0].id, numbers: bills.map((i) => i.invoice_number).join(', '), total: add('total_amount'), received: add('paid_amount'), balance: add('balance') } : null;
-    return { ...c, items, attachments, history, bill, next_statuses: CASE_FLOW[c!.status] };
+    return { ...c, items, attachments, bill };
   }
   /** The order on paper, laid out like the form it was entered in. */
   @Can('cases.view') @Get(':id/print')
@@ -105,9 +96,6 @@ class CasesController {
     await this.db.insert('document_history', { document_type: 'CASE_ORDER', record_id: id, document_number: c.case_number, layout: 'A4', generated_by: me.id });
     return new StreamableFile(buf, { type: 'application/pdf', length: buf.length, disposition: `inline; filename="${c.case_number}.pdf"` });
   }
-  @Can('cases.view') @Get(':id/history')
-  history(@Param('id') id: string) { return this.db.many('SELECT h.*, u.full_name changed_by_name FROM case_status_history h LEFT JOIN users u ON u.id=h.changed_by WHERE case_id=$1 ORDER BY h.created_at', [id]); }
-
   @Can('cases.manage') @Post()
   async create(@Me() me: Actor, @Headers('idempotency-key') key: string, @Body(v(create)) body: any) {
     if (!body.account) return this.one(await this.db.tx((q) => this.add(q, me, body)));
@@ -135,7 +123,6 @@ class CasesController {
     } else await findActive(q, 'patients', b.patient_id);
     const c = await q.insert('cases', { ...b, created_by: me.id, case_number: await nextNumber(q, 'CASE') });
     await this.addLines(q, me, c.id, items);
-    await q.insert('case_status_history', { case_id: c.id, new_status: 'NEW', changed_by: me.id });
     if (!(await q.one('SELECT id FROM patient_doctors WHERE patient_id=$1 AND doctor_id=$2 AND end_date IS NULL', [b.patient_id, b.doctor_id]))) await q.insert('patient_doctors', { patient_id: b.patient_id, doctor_id: b.doctor_id });
     await audit(q, me, 'CREATE', 'laboratory', 'case', c.id, null, { ...b, items });
     return c.id;
@@ -153,18 +140,15 @@ class CasesController {
     })));
     return { id };
   }
+  /** The only status a person sets: a case is on record, or cancelled. For one that cannot be deleted because an invoice was made for it. */
   @Can('cases.manage') @Patch(':id/status')
-  async status(@Me() me: Actor, @Param('id') id: string, @Body(v(status)) b: any) {
+  async cancel(@Me() me: Actor, @Param('id') id: string, @Body(v(cancel)) b: any) {
     await this.db.tx(async (q) => {
       const old = await find(q, 'cases', id, 'Case', true);
-      if (!CASE_FLOW[old.status].includes(b.status)) throw new UnprocessableEntityException(`A case cannot go from ${old.status} to ${b.status}`);
-      if (old.status === 'DELIVERED' && !b.remarks) throw new UnprocessableEntityException('Say why the delivered case is being reopened');
-      const delivered = b.status === 'DELIVERED' ? (b.delivery_date ?? today()) : null;
-      if (delivered && (delivered < old.received_date || delivered > today())) throw new UnprocessableEntityException('Delivery date must be between the received date and today');
-      await q.update('cases', id, { status: b.status, actual_delivery_date: delivered });
-      await q.insert('case_status_history', { case_id: id, old_status: old.status, new_status: b.status, remarks: b.remarks, changed_by: me.id });
+      if (old.status === 'CANCELLED') throw new UnprocessableEntityException('This case is already cancelled');
+      if (await q.one("SELECT 1 FROM invoices WHERE case_id=$1 AND status<>'VOID'", [id])) throw new UnprocessableEntityException('This case has an invoice. Delete the invoice first.');
+      await q.update('cases', id, { status: 'CANCELLED', actual_delivery_date: null });
       await audit(q, me, 'STATUS', 'laboratory', 'case', id, { status: old.status }, b);
-      if (b.status === 'READY') await notify(q, 'cases.manage', { title: 'Case ready for delivery', message: `${old.case_number} is ready.`, type: 'CASE_READY', link: `/laboratory/${id}` }, me.id);
     });
     return this.one(id);
   }

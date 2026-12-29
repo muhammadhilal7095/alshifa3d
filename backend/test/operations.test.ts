@@ -60,24 +60,28 @@ test('front desk cannot override a clash', async () => {
   assert.equal((await desk.fail('POST', '/appointments', { ...b, override_conflict: true })).status, 403);
 });
 
-test('laboratory case: numbering, server totals, workflow, billing and separate delivery/payment status', async () => {
+test('laboratory case: numbering, server totals, billing, and cancelling as the only status', async () => {
   const [p, d, sv, clinicOnly] = [await s.make.patient(), await s.make.doctor(), await s.make.service({ service_name: 'Zirconia Crown' }), await s.make.service({ department: 'CLINIC' })];
   const base = { patient_id: p.id, doctor_id: d.id, received_date: today(), instructions: 'Shade A2' };
   assert.equal((await s.admin.fail('POST', '/cases', { ...base, items: [{ service_id: clinicOnly.id }] })).status, 422);
   const c = await s.admin.post('/cases', { ...base, items: [{ service_id: sv.id, units: 2, tooth_number: '11, 12' }] });
   assert.match(c.case_number, /^LAB-\d{5}$/); assert.equal(c.total, '16000.00');
-  assert.equal((await s.admin.fail('PATCH', `/cases/${c.id}/status`, { status: 'DELIVERED' })).status, 422);
+  for (const status of ['IN_PROGRESS', 'READY', 'DELIVERED']) assert.equal((await s.admin.fail('PATCH', `/cases/${c.id}/status`, { status })).status, 400);
   const item = await s.admin.patch(`/cases/${c.id}/items/${c.items[0].id}`, { units: 3 });
   assert.equal(item.line_total, '24000.00');
-  for (const status of ['IN_PROGRESS', 'READY', 'DELIVERED']) await s.admin.patch(`/cases/${c.id}/status`, { status });
   const inv = await s.admin.post('/invoices', { invoice_type: 'LAB', case_id: c.id });
   assert.equal(inv.total_amount, '24000.00'); assert.equal(inv.doctor_id, d.id); assert.equal(inv.items[0].description, 'Zirconia Crown (Upper right 2, 1)');
   assert.equal((await s.admin.fail('POST', '/invoices', { invoice_type: 'LAB', case_id: c.id })).status, 409);
   await s.admin.post(`/invoices/${inv.id}/issue`);
   const done = await s.admin.get(`/cases/${c.id}`);
-  assert.equal(done.status, 'DELIVERED'); assert.equal(done.actual_delivery_date, today()); assert.equal(done.history.length, 4);
+  assert.equal(done.status, 'NEW'); assert.equal(done.history, undefined); assert.equal(done.next_statuses, undefined);
   assert.equal((await s.admin.get(`/invoices/${inv.id}`)).status, 'ISSUED');
   assert.equal((await s.admin.get(`/doctors/${d.id}/patients`)).length, 1);
+  // cancelled only once its invoice is deleted, and then for good
+  const orders = async () => (await s.admin.get(`/doctors/${d.id}/summary`)).total_cases; assert.equal(Number(await orders()), 1);
+  assert.equal((await s.admin.fail('PATCH', `/cases/${c.id}/status`, { status: 'CANCELLED' })).status, 422);
+  await s.admin.post(`/invoices/${inv.id}/void`, { reason: 'x' }); assert.equal((await s.admin.patch(`/cases/${c.id}/status`, { status: 'CANCELLED', remarks: 'Not needed' })).status, 'CANCELLED');
+  assert.equal(Number(await orders()), 0); assert.equal((await s.admin.fail('PATCH', `/cases/${c.id}/status`, { status: 'CANCELLED' })).status, 422); assert.equal((await s.admin.fail('PATCH', `/cases/${c.id}/items/${c.items[0].id}`, { units: 1 })).status, 422);
 });
 
 test('treatments keep clinical notes and bill separately', async () => {
@@ -137,10 +141,10 @@ test('payments, cases and expenses print exactly what their filters show', async
   const inv = await s.make.invoice('LAB', p.id, d.id, 500); await s.admin.post('/payments', { payment_method: 'CASH', amount: 500, allocations: [{ invoice_id: inv.id, amount: 500 }] });
   await s.admin.post('/cases', { patient_id: p.id, doctor_id: d.id, items: [{ service_id: sv.id, units: 1 }] });
   const cat = (await s.admin.get('/expense-categories'))[0]; await s.admin.post('/expenses', { description: 'Gloves', amount: 75, category_id: cat.id, payment_method: 'CASH' });
-  for (const u of [`/payments/print?doctor_id=${d.id}`, `/cases/print?doctor_id=${d.id}`, `/cases/print?view=pending&doctor_id=${d.id}`, `/expenses/print?category_id=${cat.id}&payment_method=CASH`]) {
+  for (const u of [`/payments/print?doctor_id=${d.id}`, `/cases/print?doctor_id=${d.id}`, `/expenses/print?category_id=${cat.id}&payment_method=CASH`]) {
     const r = await s.admin.send('GET', u); assert.equal(r.status, 200, u); assert.equal(r.raw.subarray(0, 4).toString(), '%PDF', u);
   }
-  for (const u of [`/payments/print?doctor_id=${d.id}&payment_method=CARD`, `/cases/print?view=delivered&doctor_id=${d.id}`, `/expenses/print?to=2001-01-01`]) assert.equal((await s.admin.fail('GET', u)).status, 422, u);
+  for (const u of [`/payments/print?doctor_id=${d.id}&payment_method=CARD`, `/cases/print?status=CANCELLED&doctor_id=${d.id}`, `/expenses/print?to=2001-01-01`]) assert.equal((await s.admin.fail('GET', u)).status, 422, u);
 });
 
 test('cases, treatments, patients and doctors are deleted only while nothing depends on them', async () => {

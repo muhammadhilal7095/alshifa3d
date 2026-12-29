@@ -85,12 +85,10 @@ export class ReportsService {
   r_doctor_ledger(c: Ctx) { return this.ledgerReport('DOCTOR', c); }
   r_patient_ledger(c: Ctx) { return this.ledgerReport('PATIENT', c); }
 
-  async r_cases({ from, to, query }: Ctx): Promise<Report> {
-    const p: unknown[] = [from, to]; let w = '';
-    if (query.status) { p.push(query.status); w = ` AND c.status=$${p.length}`; }
-    return { title: 'Laboratory cases', from, to, columns: [t('case_number', 'Case'), d('received_date', 'Received'), t('doctor', 'Doctor'), t('patient', 'Patient'), t('items', 'Items'), t('status', 'Status'), d('expected_delivery_date', 'Due'), d('actual_delivery_date', 'Delivered'), m('value', 'Value')],
-      rows: await this.db.many(`SELECT c.case_number,c.received_date,d.full_name doctor,p.full_name patient,c.status,c.expected_delivery_date,c.actual_delivery_date, string_agg(ci.particulars||' x'||trim_scale(ci.units),', ') items, COALESCE(sum(ci.line_total),0)::numeric(14,2) AS value
-        FROM cases c JOIN doctors d ON d.id=c.doctor_id JOIN patients p ON p.id=c.patient_id LEFT JOIN case_items ci ON ci.case_id=c.id WHERE c.received_date BETWEEN $1 AND $2${w} GROUP BY c.id,d.full_name,p.full_name ORDER BY c.received_date,c.case_number LIMIT ${LIMIT}`, p) };
+  async r_cases({ from, to }: Ctx): Promise<Report> {
+        return { title: 'Laboratory cases', from, to, columns: [t('case_number', 'Case'), d('received_date', 'Received'), t('doctor', 'Doctor'), t('patient', 'Patient'), t('items', 'Items'), d('expected_delivery_date', 'Delivery date'), m('value', 'Value')],
+      rows: await this.db.many(`SELECT c.case_number,c.received_date,d.full_name doctor,p.full_name patient,c.expected_delivery_date, string_agg(ci.particulars||' x'||trim_scale(ci.units),', ') items, COALESCE(sum(ci.line_total),0)::numeric(14,2) AS value
+        FROM cases c JOIN doctors d ON d.id=c.doctor_id JOIN patients p ON p.id=c.patient_id LEFT JOIN case_items ci ON ci.case_id=c.id WHERE c.status<>'CANCELLED' AND c.received_date BETWEEN $1 AND $2 GROUP BY c.id,d.full_name,p.full_name ORDER BY c.received_date,c.case_number LIMIT ${LIMIT}`, [from, to]) };
   }
   async r_treatments({ from, to }: Ctx): Promise<Report> {
     return { title: 'Clinic treatments', from, to, columns: [d('treatment_date', 'Date'), t('patient', 'Patient'), t('doctor', 'Dentist'), t('treatment_name', 'Treatment'), t('tooth_number', 'Tooth'), t('status', 'Status'), m('value', 'Value')],
@@ -143,9 +141,9 @@ export class ReportsService {
     const days = Array.from({ length: 30 }, (_, i) => iso(y, mon - 1, day - 29 + i)), months = Array.from({ length: 12 }, (_, i) => iso(y, mon - 12 + i, 1).slice(0, 7)), lastDay = iso(y, mon, 0).slice(8);
     // A day or month in which nothing happened still has its place in the chart.
     const every = (all: string[], key: string, rows: Row[], empty: Row) => all.map((k) => rows.find((r) => r[key] === k) ?? { [key]: k, ...empty });
-    const [counts, money_, trend, monthly, methods, expenses, statuses, invoices, payments, patients, cases, appts, due, owing, salary, activity] = await Promise.all([
-      this.db.one(`SELECT (SELECT count(*) FROM patients WHERE status='ACTIVE') patients, (SELECT count(*) FROM cases WHERE status<>'CANCELLED') cases, (SELECT count(*) FROM cases WHERE status NOT IN ('DELIVERED','CANCELLED')) open_cases,
-        (SELECT count(*) FROM doctors WHERE status='ACTIVE') doctors, (SELECT count(*) FROM patients WHERE registration_date BETWEEN $2 AND $1) patients_month, (SELECT count(*) FROM cases WHERE status NOT IN ('DELIVERED','CANCELLED') AND expected_delivery_date<$1) overdue_cases, (SELECT count(*) FROM invoices WHERE status NOT IN ('DRAFT','VOID')) invoices, (SELECT count(*) FROM appointments WHERE appointment_date=$1 AND status NOT IN ('CANCELLED','NO_SHOW')) appointments_today`, [now, month]),
+    const [counts, money_, trend, monthly, methods, expenses, invoices, payments, patients, cases, appts, due, owing, salary, activity] = await Promise.all([
+      this.db.one(`SELECT (SELECT count(*) FROM patients WHERE status='ACTIVE') patients, (SELECT count(*) FROM cases WHERE status<>'CANCELLED') cases, (SELECT count(*) FROM cases WHERE status<>'CANCELLED' AND received_date BETWEEN $2 AND $1) cases_month,
+        (SELECT count(*) FROM doctors WHERE status='ACTIVE') doctors, (SELECT count(*) FROM patients WHERE registration_date BETWEEN $2 AND $1) patients_month, (SELECT count(*) FROM invoices WHERE status NOT IN ('DRAFT','VOID')) invoices, (SELECT count(*) FROM appointments WHERE appointment_date=$1 AND status NOT IN ('CANCELLED','NO_SHOW')) appointments_today`, [now, month]),
       fin ? this.db.one(`SELECT (SELECT COALESCE(sum(cash_in-cash_out),0) FROM v_cash_movements WHERE kind IN ('PAYMENT','REFUND') AND movement_date=$1) collected_today,
         (SELECT COALESCE(sum(cash_in-cash_out),0) FROM v_cash_movements WHERE kind IN ('PAYMENT','REFUND') AND movement_date BETWEEN $2 AND $1) collected_month,
         (SELECT COALESCE(sum(balance),0) FROM v_invoice_balances) outstanding,
@@ -160,19 +158,18 @@ export class ReportsService {
       fin ? this.db.many(`SELECT to_char(r.revenue_date,'YYYY-MM') AS month, COALESCE(sum(amount) FILTER (WHERE department='CLINIC'),0) clinic, COALESCE(sum(amount) FILTER (WHERE department='LAB'),0) lab FROM v_revenue r WHERE r.revenue_date BETWEEN $1 AND $2 GROUP BY 1`, [`${months[0]}-01`, `${months[11]}-${lastDay}`]).then((rows) => every(months, 'month', rows, { clinic: '0', lab: '0' })) : none,
       fin ? this.db.many(`SELECT payment_method name, sum(cash_in-cash_out) amount FROM v_cash_movements WHERE kind IN ('PAYMENT','REFUND') AND movement_date BETWEEN $2 AND $1 GROUP BY 1 ORDER BY 2 DESC`, [now, month]) : none,
       fin ? this.db.many(`SELECT c.name, sum(v.amount) amount FROM v_expense_postings v JOIN expense_categories c ON c.id=v.category_id WHERE v.posting_date BETWEEN $2 AND $1 GROUP BY 1 HAVING sum(v.amount)<>0 ORDER BY 2 DESC LIMIT 8`, [now, month]) : none,
-      can('cases.view') ? this.db.many("SELECT status AS name, count(*) AS count FROM cases GROUP BY 1") : none,
       can('invoices.view') ? this.db.many('SELECT i.id,i.invoice_number,i.invoice_type,i.total_amount,i.status,p.full_name patient_name,d.full_name doctor_name FROM invoices i JOIN patients p ON p.id=i.patient_id LEFT JOIN doctors d ON d.id=i.doctor_id WHERE i.issued_at IS NOT NULL ORDER BY i.issued_at DESC LIMIT 6') : none,
       can('payments.view') ? this.db.many('SELECT p.id,p.payment_number,p.amount,p.payment_method,p.payment_date,COALESCE(d.full_name,pt.full_name) payer_name FROM payments p LEFT JOIN doctors d ON d.id=p.doctor_id LEFT JOIN patients pt ON pt.id=p.patient_id ORDER BY p.created_at DESC LIMIT 6') : none,
       can('patients.view') ? this.db.many('SELECT id,patient_code,full_name,registration_date FROM patients ORDER BY created_at DESC LIMIT 6') : none,
       can('cases.view') ? this.db.many('SELECT c.id,c.case_number,c.status,p.full_name patient_name,d.full_name doctor_name FROM cases c JOIN patients p ON p.id=c.patient_id JOIN doctors d ON d.id=c.doctor_id ORDER BY c.created_at DESC LIMIT 6') : none,
       can('appointments.view') ? this.db.many("SELECT a.id,a.appointment_date,left(a.start_time::text,5) start_time,a.status,p.full_name patient_name,d.full_name doctor_name FROM appointments a JOIN patients p ON p.id=a.patient_id LEFT JOIN doctors d ON d.id=a.doctor_id WHERE a.appointment_date>=$1 AND a.status IN ('SCHEDULED','CONFIRMED','CHECKED_IN') ORDER BY a.appointment_date,a.start_time LIMIT 6", [now]) : none,
-      can('cases.view') ? this.db.many("SELECT c.id,c.case_number,c.status,c.expected_delivery_date,c.expected_delivery_date<CURRENT_DATE overdue,d.full_name doctor_name FROM cases c JOIN doctors d ON d.id=c.doctor_id WHERE c.status NOT IN ('DELIVERED','CANCELLED') ORDER BY c.expected_delivery_date NULLS LAST LIMIT 6") : none,
+      can('cases.view') ? this.db.many("SELECT c.id,c.case_number,c.status,c.expected_delivery_date,d.full_name doctor_name FROM cases c JOIN doctors d ON d.id=c.doctor_id WHERE c.status<>'CANCELLED' AND c.expected_delivery_date>=$1 ORDER BY c.expected_delivery_date,c.case_number LIMIT 6", [now]) : none,
       fin ? this.db.many(`SELECT d.id, d.full_name, d.clinic_name, count(*) invoices, sum(b.balance) balance FROM v_invoice_balances b JOIN invoices i ON i.id=b.invoice_id JOIN doctors d ON d.id=i.doctor_id WHERE i.invoice_type='LAB' AND b.balance>0 GROUP BY d.id ORDER BY 5 DESC, 2 LIMIT 5`) : none,
       can('salary.view') ? this.db.one(`SELECT count(*) people, count(*) FILTER (WHERE s.payment_status='PAID') paid_people, COALESCE(sum(b.payable),0) payable, COALESCE(sum(b.paid_amount),0) paid
         FROM salary_records s JOIN payroll_periods p ON p.id=s.payroll_period_id JOIN v_salary_balances b ON b.salary_record_id=s.id WHERE $1::date BETWEEN p.start_date AND p.end_date`, [now]) : null,
       this.activity(can),
     ]);
-    return { date: now, counts, financial: money_ ?? null, salary: salary ?? null, charts: { collections: trend, revenue: monthly, methods, expenses, case_status: statuses }, recent: { invoices, payments, patients, cases, appointments: appts, deliveries: due, owing, activity } };
+    return { date: now, counts, financial: money_ ?? null, salary: salary ?? null, charts: { collections: trend, revenue: monthly, methods, expenses }, recent: { invoices, payments, patients, cases, appointments: appts, deliveries: due, owing, activity } };
   }
   /** The latest things that happened, limited to what this person may open. */
   private activity(can: (p: string) => boolean) {

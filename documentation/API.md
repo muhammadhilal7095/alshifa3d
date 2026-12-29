@@ -35,7 +35,7 @@ These return 409 and name a field. Send the request again with that field set to
 | `POST /cases` with `account: { received, payment_method }` | Saves the order, issues its invoice and records the money received, together and once (needs an `Idempotency-Key`, `invoices.create`, `invoices.approve`, and `payments.record` for money). Extra money settles the doctor's older invoices, then is held as an advance |
 | `GET /cases/:id/print` | One order on paper, laid out like the order form with its teeth chart (needs `cases.view`) |
 | `POST /patients` | Accepts `payment` `{amount, payment_method}` to take money while registering (needs `payments.record` and an `Idempotency-Key`). It is held as the patient's advance; the patient and the payment are saved together |
-| `GET /cases/print?view=all\|pending\|delivered` | Printed case list for the same filters as the list, up to 1000 |
+| `GET /cases/print` | Printed case list for the same filters as the list, up to 1000 |
 | `GET /expenses/print` | Printed expense list for the same filters as the list, up to 1000 |
 | `DELETE /cases/:id`, `/treatments/:id`, `/patients/:id`, `/doctors/:id` | Deletes for good, only while nothing depends on the record (422 says what does). The activity log keeps the old values |
 | `POST /invoices/:id/void`, `/expenses/:id/void` | What Delete does on screen. The record is kept, leaves the totals, and is listed only with `?status=VOID` |

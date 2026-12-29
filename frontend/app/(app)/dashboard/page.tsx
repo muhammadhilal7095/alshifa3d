@@ -1,10 +1,10 @@
 'use client';
-import { Activity, AlertCircle, ArrowDownRight, ArrowRight, ArrowUpRight, Banknote, BarChart3, CalendarDays, CalendarPlus, Check, ClipboardList, Coins, CreditCard, FileText, FlaskConical, HandCoins, LucideIcon, Receipt, Rocket, Scale, TrendingUp, Truck, UserPlus, UserRound, Wallet } from 'lucide-react';
+import { Activity, AlertCircle, ArrowDownRight, ArrowUpRight, Banknote, BarChart3, CalendarDays, CalendarPlus, Check, ClipboardList, Coins, CreditCard, FileText, FlaskConical, HandCoins, LucideIcon, Receipt, Rocket, Scale, TrendingUp, Truck, UserPlus, UserRound, Wallet } from 'lucide-react';
 import Link from 'next/link';
 import { ReactNode } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Tooth } from '@/components/brand';
-import { Badge, Card, Empty, LinkButton, Loading, Note } from '@/components/ui';
+import { Card, Empty, LinkButton, Loading, Note } from '@/components/ui';
 import { Row, useGet } from '@/lib/api';
 import { compact, fdate, fdatetime, label, pkr } from '@/lib/format';
 import { useMe } from '@/lib/me';
@@ -80,12 +80,6 @@ function Account({ f }: { f: Row }) {
     <dl className="flex flex-1 flex-col divide-y divide-line">{lines.map(([k, v, less]) => <div key={k} className="flex flex-1 items-center justify-between gap-3 px-4 py-3"><dt>{k}{less && <span className="block text-xs text-muted">Taken away</span>}</dt><dd className="num whitespace-nowrap text-base font-semibold">{less && '− '}{v}</dd></div>)}</dl>
     <div className="flex items-center justify-between gap-3 rounded-b-[11px] border-t-2 border-brand bg-brand-soft px-4 py-4"><span className="font-semibold">{net < 0 ? 'Short this month' : 'Left this month'}</span><span className={`num whitespace-nowrap text-xl font-bold ${net < 0 ? 'text-bad' : 'text-brand-dark'}`}>{pkr(Math.abs(net))}</span></div></Card>;
 }
-const STAGES: [string, string][] = [['NEW', 'Received'], ['IN_PROGRESS', 'In progress'], ['TRIAL', 'Trial'], ['READY', 'Ready'], ['DELIVERED', 'Delivered']];
-function Work({ rows, late }: { rows: Row[]; late: number }) {
-  const n = (k: string) => Number(rows.find((r) => r.name === k)?.count ?? 0), all = STAGES.reduce((s, [k]) => s + n(k), 0), held = n('ON_HOLD');
-  return <Card icon={FlaskConical} title="Laboratory work" sub="Where every order is now" action={<div className="flex items-center gap-3">{held > 0 && <Badge tone="warn">{held} on hold</Badge>}{late > 0 && <Badge tone="bad">{late} late</Badge>}<Link href="/laboratory" className={link}>All orders</Link></div>} flush>
-    <ol className="grid grid-cols-2 sm:grid-cols-5">{STAGES.map(([k, text], i) => <li key={k} className="border-line max-sm:border-b max-sm:odd:border-r sm:[&:not(:last-child)]:border-r"><Link href={`/laboratory?status=${k}`} className="block px-4 py-4 hover:bg-brand-soft/60"><span className="flex items-center justify-between gap-2 text-[13px] font-medium text-muted">{text}{i < 4 && <ArrowRight size={15} aria-hidden className="text-[#8fabae] max-sm:hidden" />}</span><span className="num mt-1 block text-[26px] font-bold leading-tight">{n(k)}</span><span aria-hidden className="mt-2.5 block h-2 rounded-r bg-canvas"><span className="block h-2 rounded-r bg-brand" style={{ width: `${all ? (n(k) / all) * 100 : 0}%` }} /></span></Link></li>)}</ol></Card>;
-}
 type Line = [href: string, title: ReactNode, sub: ReactNode, side: ReactNode, icon?: LucideIcon, hue?: string];
 function List({ title, sub, icon, all, rows, row, empty, add }: { title: string; sub: string; icon: LucideIcon; all?: string; rows: Row[]; row: (r: Row) => Line; empty: string; add?: [string, string] }) {
   return <Card title={title} sub={sub} icon={icon} action={all && rows.length > 0 && <Link href={all} className={link}>View all</Link>} flush>{rows.length ? <ul className="divide-y divide-line">{rows.map((r) => { const [href, a, b, c, Icon, hue] = row(r); return <li key={`${r.kind ?? ''}${r.id}`}><Link href={href} className="flex items-center gap-3 px-4 py-2.5 last:rounded-b-xl hover:bg-brand-soft/60">{Icon && <span aria-hidden className={`tile size-9 rounded-lg ${hue}`}><Icon size={17} strokeWidth={1.9} /></span>}<span className="min-w-0 flex-1"><span className="block truncate font-medium">{a}</span><span className="block truncate text-xs text-muted">{b}</span></span><span className="num shrink-0 text-right">{c}</span></Link></li>; })}</ul> : <Empty small icon={icon}><p>{empty}</p>{add && <div className="mt-3"><LinkButton small href={add[0]}>{add[1]}</LinkButton></div>}</Empty>}</Card>;
@@ -118,14 +112,13 @@ export default function Dashboard() {
           <Card className="xl:col-span-2" icon={BarChart3} title="Money in and out" sub="Each day, last 30 days" action={<div className="flex flex-wrap items-center gap-4"><Key colour={IN}>Received</Key><Key colour={OUT}>Spent</Key><Link href="/reports?report=cash-flow" className={link}>View table</Link></div>}><Pairs data={daily} x="date" name={day} gap={36} bars={[['amount', 'Received', IN], ['spent', 'Spent', OUT]]} /></Card>
           <Account f={f} />
         </div></>}
-      {can('cases.view') && <div className="mt-5"><Work rows={ch.case_status} late={Number(c.overdue_cases)} /></div>}
       {f && <div className="mt-5 grid gap-5 xl:grid-cols-3">
         <Card className="xl:col-span-2" icon={TrendingUp} title="Work billed" sub="Each month, last 12 months" action={<div className="flex flex-wrap items-center gap-4"><Key colour={CLINIC}>Clinic</Key><Key colour={LAB}>Laboratory</Key><Link href="/reports?report=revenue" className={link}>View table</Link></div>}><Pairs data={revenue} x="month" name={(m) => month(m).slice(0, 3)} gap={2} bars={[['clinic', 'Clinic', CLINIC], ['lab', 'Laboratory', LAB]]} /></Card>
         <List title="Doctors who owe you" sub="Largest balance first" icon={UserRound} all="/reports?report=outstanding" rows={d.recent.owing} empty="No doctor owes you anything." row={(r) => [`/doctors/${r.id}`, r.full_name, `${plural(Number(r.invoices), 'invoice')} not paid`, <b key="b" className="font-semibold text-bad">{pkr(r.balance)}</b>]} />
       </div>}
       <div className={three}>
         <List title="Recent activity" sub="The latest entries" icon={Activity} rows={d.recent.activity} empty="Everything you enter is listed here." row={(r) => { const [Icon, hue, to] = KIND[r.kind]; return [to(r.id), r.title, r.name, <>{r.amount !== null && <b className="block font-semibold">{pkr(r.amount)}</b>}<span className="text-xs text-muted">{fdatetime(r.at).replace(/ \d{4},/, ',')}</span></>, Icon, hue]; }} />
-        {can('cases.view') && <List title="Next deliveries" sub="Orders to send out" icon={Truck} all="/laboratory" rows={d.recent.deliveries} empty="No order is waiting for delivery." add={can('cases.manage') ? ['/laboratory?new=1', 'New lab case'] : undefined} row={(r) => [`/laboratory/${r.id}`, r.case_number, r.doctor_name, r.overdue ? <Badge tone="bad">Late</Badge> : r.expected_delivery_date ? day(r.expected_delivery_date) : 'No date']} />}
+        {can('cases.view') && <List title="Next deliveries" sub="By delivery date" icon={Truck} all="/laboratory" rows={d.recent.deliveries} empty="No order has a delivery date from today on." add={can('cases.manage') ? ['/laboratory?new=1', 'New lab case'] : undefined} row={(r) => [`/laboratory/${r.id}`, r.case_number, r.doctor_name, day(r.expected_delivery_date)]} />}
         {can('appointments.view') && <List title="Upcoming appointments" sub="Who is coming next" icon={CalendarDays} all="/appointments" rows={d.recent.appointments} empty="No appointments are booked." add={can('appointments.manage') ? ['/appointments?new=1', 'Book appointment'] : undefined} row={(r) => ['/appointments', r.patient_name, r.doctor_name ?? 'No dentist assigned', <><span className="block font-medium">{r.start_time}</span><span className="text-xs text-muted">{day(r.appointment_date)}</span></>]} />}
       </div>
       {(f || s) && <div className={three}>

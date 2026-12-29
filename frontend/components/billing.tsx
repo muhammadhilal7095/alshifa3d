@@ -86,7 +86,7 @@ export function ReceivePayment({ invoice, payer, onClose }: { invoice?: Row; pay
     ...f, [who.type === 'DOCTOR' ? 'doctor_id' : 'patient_id']: who.id,
     allocations: invoice ? [{ invoice_id: invoice.id, amount: used }] : Object.entries(alloc).filter(([, a]) => Number(a) > 0).map(([invoice_id, amount]) => ({ invoice_id, amount })),
   }, key), (r) => { onClose(); saved({ title: 'Payment received', name: r.payer_name, amount: pkr(r.amount), lines: [['Receipt no.', r.payment_number], ['Date', fdate(r.payment_date)], ['Method', label(r.payment_method)], ['Reference', r.reference_number], ['Used for invoices', pkr(r.allocated_amount)], ['Held as advance', Number(r.unallocated_amount) ? pkr(r.unallocated_amount) : null]], actions: [{ label: 'Print receipt', icon: Printer, file: `/payments/${r.id}/receipt` }] }); });
-  const inp = (k: keyof typeof f, t: string, p: object = {}) => <Field label={t} error={s.error?.field(k)}>{(a) => <input {...a} className="control" value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} {...p} />}</Field>;
+  const inp = (k: keyof typeof f, t: string, p: object = {}) => <Field label={t} error={s.error?.field(k)}>{(a) => <input {...a} className="control" value={f[k]} onChange={(e) => { const v = e.target.value; setF((o) => ({ ...o, [k]: v })); }} {...p} />}</Field>;
   return (
     <Modal title="Receive payment" onClose={onClose} wide={!invoice}>
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); s.submit(); }}>

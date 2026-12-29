@@ -11,7 +11,7 @@ export const PERMISSIONS: Record<string, string> = {
   'treatments.view': 'View treatment records',
   'treatments.manage': 'Record and edit treatments',
   'cases.view': 'View laboratory cases',
-  'cases.manage': 'Create cases and move them through production',
+  'cases.manage': 'Create, change and cancel cases',
   'services.view': 'View the service catalogue',
   'services.manage': 'Change services and default prices',
   'invoices.view': 'View invoices',
