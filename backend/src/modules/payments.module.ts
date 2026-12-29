@@ -34,6 +34,17 @@ export async function takePayment(q: Q, me: Actor, party: Party, fields: Row, al
   return p;
 }
 
+/** Spreads an amount over the payer's unpaid invoices, oldest first; `first` is settled before the others. */
+export async function oldestFirst(q: Q, party: Party, amount: bigint, first?: string) {
+  const w = party.type === 'DOCTOR' ? "invoice_type='LAB' AND doctor_id=$1" : "invoice_type='CLINIC' AND patient_id=$1";
+  await q.many(`SELECT id FROM invoices WHERE ${w} AND status IN ('ISSUED','PARTIAL') ORDER BY id FOR UPDATE`, [party.id]);
+  const open = await q.many(`SELECT i.id, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE ${w} AND b.balance > 0 ORDER BY invoice_date, invoice_number`, [party.id]);
+  const out: { invoice_id: string; amount: string }[] = [];
+  if (first) open.sort((x, y) => Number(y.id === first) - Number(x.id === first));
+  for (const i of open) { if (amount <= 0n) break; const a = minBig(amount, cents(i.balance)); out.push({ invoice_id: i.id, amount: money(a) }); amount -= a; }
+  return out;
+}
+
 @Controller('payments')
 class PaymentsController {
   constructor(private db: Db) {}
@@ -59,16 +70,6 @@ class PaymentsController {
     }
     return party;
   }
-  /** Spreads an amount over the payer's unpaid invoices, oldest first. */
-  private async oldestFirst(q: Q, party: Party, amount: bigint) {
-    const w = party.type === 'DOCTOR' ? "invoice_type='LAB' AND doctor_id=$1" : "invoice_type='CLINIC' AND patient_id=$1";
-    await q.many(`SELECT id FROM invoices WHERE ${w} AND status IN ('ISSUED','PARTIAL') ORDER BY id FOR UPDATE`, [party.id]);
-    const open = await q.many(`SELECT i.id, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE ${w} AND b.balance > 0 ORDER BY invoice_date, invoice_number`, [party.id]);
-    const out: { invoice_id: string; amount: string }[] = [];
-    for (const i of open) { if (amount <= 0n) break; const a = minBig(amount, cents(i.balance)); out.push({ invoice_id: i.id, amount: money(a) }); amount -= a; }
-    return out;
-  }
-
   @Can('payments.view') @Get()
   all(@Query() query: Qs, max?: number) {
     return list(this.db, query, { select: SELECT, from: FROM, search: ['p.payment_number', 'd.full_name', 'pt.full_name', 'p.reference_number'], filters: { payment_method: 'p.payment_method', status: 'p.status', doctor_id: 'p.doctor_id', patient_id: 'p.patient_id' }, date: 'p.payment_date', sort: { payment_date: 'p.payment_date', amount: 'p.amount' }, defaultSort: 'p.payment_date DESC, p.created_at DESC' }, max);
@@ -117,7 +118,7 @@ class PaymentsController {
       if (party) await find(q, party.type === 'DOCTOR' ? 'doctors' : 'patients', party.id, 'Payer');
       let allocs = given;
       if (allocs.length) party = this.assertSameParty(await this.lockInvoices(q, allocs), party);
-      else if (auto_allocate && party) allocs = await this.oldestFirst(q, party, cents(b.amount));
+      else if (auto_allocate && party) allocs = await oldestFirst(q, party, cents(b.amount));
       if (!party) throw new UnprocessableEntityException('Choose who is paying, or the invoices being paid');
       const allocated = allocs.reduce((s: bigint, a: any) => s + cents(a.amount), 0n);
       if (allocated > cents(b.amount)) throw new UnprocessableEntityException('The invoices add up to more than the payment');

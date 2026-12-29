@@ -29,20 +29,62 @@ export async function refreshStatus(q: Q, invoiceId: string) {
 /** Keeps the teeth as data for the monthly sheet and names them in the printed description. */
 const withTeeth = (l: Line, tooth?: string | null): Line => ({ ...l, tooth_number: tooth ?? null, description: nameTeeth(l.description, tooth) });
 
+async function writeItems(q: Q, id: string, lines: Line[]) {
+  await q.many('DELETE FROM invoice_items WHERE invoice_id=$1', [id]);
+  for (const [position, { discount, ...l }] of lines.entries()) await q.insert('invoice_items', { ...l, discount_amount: discount, invoice_id: id, position });
+}
+function total(subtotal: bigint, discount: string | undefined) {
+  const d = cents(discount ?? 0);
+  if (d > subtotal) throw new UnprocessableEntityException('Discount is larger than the subtotal');
+  return { subtotal: money(subtotal), discount_amount: money(d), total_amount: money(subtotal - d) };
+}
+function price(q: Q, type: 'CLINIC' | 'LAB', items: any[]) { return priceLines(q, type, items.map((i) => ({ ...i, discount: i.discount_amount }))).then((r) => ({ ...r, lines: r.lines.map((l, n) => withTeeth(l, items[n].tooth_number)) })); }
+/** Makes a draft invoice. For a case or treatment the people, and by default the items, come from that record. */
+export async function createInvoice(q: Q, me: Actor, { items, allow_additional, discount_amount, ...b }: any): Promise<string> {
+  // Billing a case or treatment: take the people, and by default the items, from that record.
+  const link = b.case_id ? { table: 'cases', col: 'case_id', id: b.case_id, label: 'Case', type: 'LAB' } : b.treatment_id ? { table: 'treatments', col: 'treatment_id', id: b.treatment_id, label: 'Treatment', type: 'CLINIC' } : null;
+  if (b.case_id && b.treatment_id) throw new UnprocessableEntityException('Bill either a case or a treatment, not both');
+  if (link) {
+    if (b.invoice_type !== link.type) throw new UnprocessableEntityException(`A ${link.label.toLowerCase()} needs a ${link.type} invoice`);
+    const src = await find(q, link.table, link.id, link.label, true);
+    if (src.status === 'CANCELLED') throw new UnprocessableEntityException(`This ${link.label.toLowerCase()} is cancelled`);
+    if ((b.patient_id && b.patient_id !== src.patient_id) || (b.doctor_id && b.doctor_id !== src.doctor_id)) throw new UnprocessableEntityException(`The patient or doctor does not match the ${link.label.toLowerCase()}`);
+    b.patient_id = src.patient_id; b.doctor_id = src.doctor_id;
+    const existing = await q.one(`SELECT invoice_number FROM invoices WHERE ${link.col}=$1 AND status<>'VOID' LIMIT 1`, [link.id]);
+    if (existing && !allow_additional) throw new ConflictException({ message: `This ${link.label.toLowerCase()} already has ${existing.invoice_number ? `invoice ${existing.invoice_number}` : 'a draft invoice'}`, errors: [{ field: 'allow_additional', message: 'Confirm to bill it again' }] });
+    if (!items?.length) {
+      items = link.type === 'LAB'
+        ? await q.many(`SELECT service_id, particulars description, tooth_number, units quantity, unit_price, discount discount_amount FROM case_items WHERE case_id=$1 ORDER BY position, particulars`, [link.id])
+        : await q.many('SELECT ti.service_id, s.service_name description, ti.quantity, ti.unit_price, ti.discount discount_amount FROM treatment_items ti JOIN services s ON s.id=ti.service_id WHERE treatment_id=$1', [link.id]);
+    }
+  } else {
+    if (!b.patient_id) throw new UnprocessableEntityException('Choose a patient');
+    await findActive(q, 'patients', b.patient_id);
+    if (b.doctor_id) await findActive(q, 'doctors', b.doctor_id);
+  }
+  if (b.invoice_type === 'LAB' && !b.doctor_id) throw new UnprocessableEntityException('A laboratory invoice needs the doctor who will be billed');
+  if (!items?.length) throw new UnprocessableEntityException('Add at least one item');
+  const { lines, subtotal } = await price(q, b.invoice_type, items);
+  const inv = await q.insert('invoices', { ...b, ...total(subtotal, discount_amount), created_by: me.id });
+  await writeItems(q, inv.id, lines);
+  await audit(q, me, 'CREATE', 'invoices', 'invoice', inv.id, null, { ...inv, items: lines });
+  return inv.id;
+}
+/** Gives the invoice its number and writes it on the payer's account. */
+export async function issueInvoice(q: Q, me: Actor, id: string) {
+  const i = await find(q, 'invoices', id, 'Invoice', true);
+  if (i.status !== 'DRAFT') throw new ConflictException('This invoice has already been issued or voided');
+  if (i.invoice_date > today()) throw new UnprocessableEntityException('The invoice date is in the future');
+  const invoice_number = await nextNumber(q, 'INVOICE');
+  await q.update('invoices', id, { invoice_number, status: 'ISSUED', issued_at: new Date(), issued_by: me.id });
+  await post(q, me, billingParty(i as any), { date: i.invoice_date, type: 'INVOICE', refType: 'invoice', refId: id, debit: cents(i.total_amount), description: `Invoice ${invoice_number}` });
+  await refreshStatus(q, id);
+  await audit(q, me, 'ISSUE', 'invoices', 'invoice', id, { status: 'DRAFT' }, { status: 'ISSUED', invoice_number, total_amount: i.total_amount });
+}
+
 @Controller('invoices')
 class InvoicesController {
   constructor(private db: Db) {}
-
-  private async writeItems(q: Q, id: string, lines: Line[]) {
-    await q.many('DELETE FROM invoice_items WHERE invoice_id=$1', [id]);
-    for (const [position, { discount, ...l }] of lines.entries()) await q.insert('invoice_items', { ...l, discount_amount: discount, invoice_id: id, position });
-  }
-  private total(subtotal: bigint, discount: string | undefined) {
-    const d = cents(discount ?? 0);
-    if (d > subtotal) throw new UnprocessableEntityException('Discount is larger than the subtotal');
-    return { subtotal: money(subtotal), discount_amount: money(d), total_amount: money(subtotal - d) };
-  }
-  private price(q: Q, type: 'CLINIC' | 'LAB', items: any[]) { return priceLines(q, type, items.map((i) => ({ ...i, discount: i.discount_amount }))).then((r) => ({ ...r, lines: r.lines.map((l, n) => withTeeth(l, items[n].tooth_number)) })); }
 
   /** Void (deleted) invoices are listed only when ?status= asks for them. */
   @Can('invoices.view') @Get()
@@ -100,37 +142,8 @@ class InvoicesController {
   }
 
   @Can('invoices.create') @Post()
-  async create(@Me() me: Actor, @Body(v(create)) { items, allow_additional, discount_amount, ...b }: any) {
-    const id = await this.db.tx(async (q) => {
-      // Billing a case or treatment: take the people, and by default the items, from that record.
-      const link = b.case_id ? { table: 'cases', col: 'case_id', id: b.case_id, label: 'Case', type: 'LAB' } : b.treatment_id ? { table: 'treatments', col: 'treatment_id', id: b.treatment_id, label: 'Treatment', type: 'CLINIC' } : null;
-      if (b.case_id && b.treatment_id) throw new UnprocessableEntityException('Bill either a case or a treatment, not both');
-      if (link) {
-        if (b.invoice_type !== link.type) throw new UnprocessableEntityException(`A ${link.label.toLowerCase()} needs a ${link.type} invoice`);
-        const src = await find(q, link.table, link.id, link.label, true);
-        if (src.status === 'CANCELLED') throw new UnprocessableEntityException(`This ${link.label.toLowerCase()} is cancelled`);
-        if ((b.patient_id && b.patient_id !== src.patient_id) || (b.doctor_id && b.doctor_id !== src.doctor_id)) throw new UnprocessableEntityException(`The patient or doctor does not match the ${link.label.toLowerCase()}`);
-        b.patient_id = src.patient_id; b.doctor_id = src.doctor_id;
-        const existing = await q.one(`SELECT invoice_number FROM invoices WHERE ${link.col}=$1 AND status<>'VOID' LIMIT 1`, [link.id]);
-        if (existing && !allow_additional) throw new ConflictException({ message: `This ${link.label.toLowerCase()} already has ${existing.invoice_number ? `invoice ${existing.invoice_number}` : 'a draft invoice'}`, errors: [{ field: 'allow_additional', message: 'Confirm to bill it again' }] });
-        if (!items?.length) {
-          items = link.type === 'LAB'
-            ? await q.many(`SELECT service_id, particulars description, tooth_number, units quantity, unit_price, discount discount_amount FROM case_items WHERE case_id=$1 ORDER BY position, particulars`, [link.id])
-            : await q.many('SELECT ti.service_id, s.service_name description, ti.quantity, ti.unit_price, ti.discount discount_amount FROM treatment_items ti JOIN services s ON s.id=ti.service_id WHERE treatment_id=$1', [link.id]);
-        }
-      } else {
-        if (!b.patient_id) throw new UnprocessableEntityException('Choose a patient');
-        await findActive(q, 'patients', b.patient_id);
-        if (b.doctor_id) await findActive(q, 'doctors', b.doctor_id);
-      }
-      if (b.invoice_type === 'LAB' && !b.doctor_id) throw new UnprocessableEntityException('A laboratory invoice needs the doctor who will be billed');
-      if (!items?.length) throw new UnprocessableEntityException('Add at least one item');
-      const { lines, subtotal } = await this.price(q, b.invoice_type, items);
-      const inv = await q.insert('invoices', { ...b, ...this.total(subtotal, discount_amount), created_by: me.id });
-      await this.writeItems(q, inv.id, lines);
-      await audit(q, me, 'CREATE', 'invoices', 'invoice', inv.id, null, { ...inv, items: lines });
-      return inv.id;
-    });
+  async create(@Me() me: Actor, @Body(v(create)) b: any) {
+    const id = await this.db.tx((q) => createInvoice(q, me, b));
     return this.one(id);
   }
   @Can('invoices.create') @Patch(':id')
@@ -143,24 +156,15 @@ class InvoicesController {
       if (b.doctor_id && b.doctor_id !== old.doctor_id) await findActive(q, 'doctors', b.doctor_id);
       if (old.invoice_type === 'LAB' && b.doctor_id === null) throw new UnprocessableEntityException('A laboratory invoice needs a doctor');
       let subtotal = cents(old.subtotal);
-      if (items) { const p = await this.price(q, old.invoice_type, items); subtotal = p.subtotal; await this.writeItems(q, id, p.lines); }
-      await q.update('invoices', id, { ...b, ...this.total(subtotal, discount_amount ?? old.discount_amount) });
+      if (items) { const p = await price(q, old.invoice_type, items); subtotal = p.subtotal; await writeItems(q, id, p.lines); }
+      await q.update('invoices', id, { ...b, ...total(subtotal, discount_amount ?? old.discount_amount) });
       await audit(q, me, 'UPDATE', 'invoices', 'invoice', id, old, { ...b, items, discount_amount });
     });
     return this.one(id);
   }
   @Can('invoices.approve') @HttpCode(200) @Post(':id/issue')
   async issue(@Me() me: Actor, @Param('id') id: string) {
-    await this.db.tx(async (q) => {
-      const i = await find(q, 'invoices', id, 'Invoice', true);
-      if (i.status !== 'DRAFT') throw new ConflictException('This invoice has already been issued or voided');
-      if (i.invoice_date > today()) throw new UnprocessableEntityException('The invoice date is in the future');
-      const invoice_number = await nextNumber(q, 'INVOICE');
-      await q.update('invoices', id, { invoice_number, status: 'ISSUED', issued_at: new Date(), issued_by: me.id });
-      await post(q, me, billingParty(i as any), { date: i.invoice_date, type: 'INVOICE', refType: 'invoice', refId: id, debit: cents(i.total_amount), description: `Invoice ${invoice_number}` });
-      await refreshStatus(q, id);
-      await audit(q, me, 'ISSUE', 'invoices', 'invoice', id, { status: 'DRAFT' }, { status: 'ISSUED', invoice_number, total_amount: i.total_amount });
-    });
+    await this.db.tx((q) => issueInvoice(q, me, id));
     return this.one(id);
   }
   @Can('invoices.void') @HttpCode(200) @Post(':id/void')

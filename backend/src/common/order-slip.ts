@@ -79,6 +79,11 @@ export function renderOrder(c: Row, biz: Row): Promise<Buffer> {
     y += h + 10;
   }
   need(40); doc.roundedRect(L, y, W, 30, 6).lineWidth(1.4).strokeColor(INK).stroke(); line('Order total', L + 12, y + 10.5, 200, { bold: true, size: 11 }); line(pkr(c.total), L + 200, y + 9, W - 212, { bold: true, size: 13, color: INK, align: 'right' }); y += 42;
+  if (c.bill) { // the last columns of the paper sheet
+    need(48); const cw = W / 4; box(L, y, W, 36);
+    [['Invoice no', c.bill.numbers], ['Invoice total', pkr(c.bill.total)], ['Received', pkr(c.bill.received)], ['Balance of this order', pkr(c.bill.balance)]].forEach(([t, val], n) => { const cx = L + n * cw; if (n) doc.moveTo(cx, y).lineTo(cx, y + 36).lineWidth(0.8).strokeColor(LINE).stroke(); line(t, cx + 10, y + 6, cw - 20, { size: 8, color: MUTED }); line(val, cx + 10, y + 18.5, cw - 20, { bold: true, size: 10.5 }); });
+    y += 48;
+  }
   const notes = c.instructions || ''; doc.font('Helvetica').fontSize(9.5);
   const nh = Math.max(44, Math.min(bottom - 140, doc.heightOfString(notes, { width: W - 24 }) + 16)); need(nh + 14);
   line('Shade and instructions', L, y, W, { size: 8.5, color: MUTED }); box(L, y + 12, W, nh); if (notes) doc.font('Helvetica').fontSize(9.5).fillColor(INK).text(notes, L + 12, y + 20, { width: W - 24, height: nh - 10, ellipsis: true }); y += nh + 22;

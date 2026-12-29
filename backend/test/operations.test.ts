@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { inflateSync } from 'node:zlib';
@@ -186,6 +187,28 @@ test('an order can bring its own new patient and new work, saved together or not
   const lab = await s.makeUser('Laboratory Staff', 'labman');
   assert.equal((await lab.send('POST', '/cases', { ...base, items: [{ new_service: 'Emax onlay', unit_price: 5000 }] })).status, 403);
   assert.equal((await lab.send('POST', '/cases', { ...base, items: [{ service_id: work.id }] })).status, 201);
+});
+
+test('an order can go on the account at once, like a row of the paper sheet', async () => {
+  const [d, p, sv] = [await s.make.doctor(), await s.make.patient(), await s.make.service()], day = today(), month = day.slice(0, 7);
+  const order = { doctor_id: d.id, patient_id: p.id, received_date: day, items: [{ service_id: sv.id, tooth_number: '11, 12', units: 2, unit_price: 5000 }] }, owed = async () => Number((await s.admin.get(`/doctors/${d.id}/summary`)).balance);
+  const a = await s.admin.post('/cases', { ...order, account: { received: '', payment_method: '' } });
+  assert.match(a.bill.numbers, /\d/); assert.equal(a.bill.received, '0.00'); assert.equal(a.bill.balance, '10000.00'); assert.equal(a.invoiced, true); assert.equal(await owed(), 10000);
+  // more than this order costs: the rest settles the older one, then waits as an advance
+  const b = await s.admin.post('/cases', { ...order, account: { received: 15000, payment_method: 'CASH' } });
+  assert.equal(b.bill.received, '10000.00'); assert.equal(b.bill.balance, '0.00'); assert.equal((await s.admin.get(`/cases/${a.id}`)).bill.balance, '5000.00'); assert.equal(await owed(), 5000);
+  const c = await s.admin.post('/cases', { ...order, account: { received: 18000, payment_method: 'CASH' } }); assert.equal(c.bill.balance, '0.00'); assert.equal(await owed(), -3000);
+  const sheet = await s.admin.get(`/doctors/${d.id}/lab-sheet?month=${month}`);
+  assert.equal(sheet.rows.filter((r: any) => r.case_number).length, 3); assert.equal(sheet.unbilled.length, 0); assert.equal(sheet.total_work, '30000.00'); assert.equal(sheet.total_received, '33000.00'); assert.equal(sheet.closing_balance, '-3000.00');
+  assert.equal((await s.admin.send('GET', `/cases/${b.id}/print`)).status, 200);
+  // sent twice, saved once; a refusal leaves nothing behind
+  const key = randomUUID(), twice = await Promise.all([1, 2].map(() => s.admin.post('/cases', { ...order, account: { received: 100, payment_method: 'CASH' } }, key))), count = async () => [(await s.admin.get(`/cases?doctor_id=${d.id}`)).length, (await s.admin.get(`/payments?doctor_id=${d.id}`)).length, await owed()];
+  assert.equal(twice[0].id, twice[1].id); const before = await count(); assert.deepEqual(before, [4, 3, 6900]);
+  assert.equal((await s.admin.fail('POST', '/cases', { ...order, account: { received: 50 } })).status, 422); assert.equal((await s.admin.fail('POST', '/cases', { ...order, account: { received: 50, payment_method: 'NOPE' } })).status, 422); assert.equal((await s.admin.fail('POST', '/cases', { ...order, account: { received: -5, payment_method: 'CASH' } })).status, 400);
+  assert.deepEqual(await count(), before);
+  const lab = await s.makeUser('Laboratory Staff', 'labacct'); assert.equal((await lab.send('POST', '/cases', { ...order, account: {} })).status, 403); assert.equal((await lab.send('POST', '/cases', order)).status, 201);
+  // without an account it stays an order only
+  const plain = await s.admin.post('/cases', order); assert.equal(plain.bill, null); assert.equal(plain.invoiced, false);
 });
 
 test('an order prints as its own slip, also with a full denture, typed teeth and many works', async () => {

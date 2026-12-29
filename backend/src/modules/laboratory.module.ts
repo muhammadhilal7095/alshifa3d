@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, ForbiddenException, Get, Module, Param, Patch, Post, Query, StreamableFile, UnprocessableEntityException, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Headers, Module, Param, Patch, Post, Query, StreamableFile, UnprocessableEntityException, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Actor, Can, Me } from '../common/auth';
 import { attach, dropFiles, sendFile, UPLOAD } from '../common/files';
@@ -6,9 +6,11 @@ import { list, printable, Query as Qs, today, usedFilters } from '../common/list
 import { cents, money, pkr, words } from '../common/money';
 import { renderOrder } from '../common/order-slip';
 import { pdf } from '../common/pdf';
-import { audit, find, findActive, nextNumber, notify, remove } from '../common/records';
-import { name, optAmount, optDate, optUuid, phone, quantity, text, uuid, v, z } from '../common/validation';
+import { audit, find, findActive, idempotent, nextNumber, notify, remove } from '../common/records';
+import { method, name, optAmount, optDate, optUuid, phone, quantity, text, uuid, v, z } from '../common/validation';
 import { Db, Q, Row } from '../database/db';
+import { createInvoice, issueInvoice } from './invoices.module';
+import { oldestFirst, takePayment } from './payments.module';
 import { registerPatient } from './patients.module';
 import { labWork, priceLines } from './services.module';
 
@@ -17,7 +19,9 @@ const item = z.object({ service_id: optUuid, new_service: z.preprocess((x) => x 
 const itemPatch = item.omit({ new_service: true }).partial().extend({ service_id: uuid.optional(), units: quantity.optional() });
 const priority = z.enum(['LOW', 'NORMAL', 'HIGH', 'URGENT']);
 const fields = { patient_id: uuid, doctor_id: uuid, received_date: optDate.transform((d) => d ?? undefined), expected_delivery_date: optDate, case_type: text(100), priority: priority.optional(), instructions: text(5000), notes: text(5000) };
-const create = z.object({ ...fields, patient_id: optUuid, new_patient: z.object({ full_name: name(), phone }).nullish(), allow_duplicate: z.boolean().default(false), items: z.array(item).min(1, 'Add at least one item').max(100) })
+/** With `account` the order goes on the doctor's account at once, as on the paper sheet: its invoice is made and the money received is recorded. */
+const create = z.object({ ...fields, patient_id: optUuid, new_patient: z.object({ full_name: name(), phone }).nullish(), allow_duplicate: z.boolean().default(false), items: z.array(item).min(1, 'Add at least one item').max(100),
+  account: z.object({ received: optAmount, payment_method: z.preprocess((x) => x || undefined, method.optional()) }).nullish() })
   .refine((b) => !b.patient_id !== !b.new_patient, { path: ['patient_id'], message: 'Choose a patient, or enter a new one' });
 const update = z.object(fields).omit({ patient_id: true, doctor_id: true }).partial();
 export const CASE_FLOW: Record<string, string[]> = {
@@ -79,15 +83,18 @@ class CasesController {
   }
   @Can('cases.view') @Get('attachments/:fileId') async file(@Param('fileId') id: string) { return sendFile(await find(this.db, 'case_attachments', id, 'File')); }
   @Can('cases.view') @Get(':id')
-  async one(@Param('id') id: string) {
+  async one(@Param('id') id: string): Promise<Row> {
     await find(this.db, 'cases', id, 'Case');
-    const [c, items, attachments, history] = await Promise.all([
+    const [c, items, attachments, history, bills] = await Promise.all([
       this.db.one(`SELECT ${SELECT} FROM ${FROM} WHERE c.id=$1`, [id]),
       this.db.many('SELECT ci.*, s.service_name FROM case_items ci JOIN services s ON s.id=ci.service_id WHERE case_id=$1 ORDER BY position, particulars', [id]),
       this.db.many('SELECT id,file_name,mime_type,file_size,created_at FROM case_attachments WHERE case_id=$1 ORDER BY created_at', [id]),
       this.history(id),
+      this.db.many("SELECT i.id, i.invoice_number, i.total_amount, b.paid_amount, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE i.case_id=$1 AND i.issued_at IS NOT NULL AND i.status<>'VOID' ORDER BY i.invoice_number", [id]),
     ]);
-    return { ...c, items, attachments, history, next_statuses: CASE_FLOW[c!.status] };
+    const add = (k: string) => money(bills.reduce((n, i) => n + cents(i[k]), 0n));
+    const bill = bills.length ? { id: bills[0].id, numbers: bills.map((i) => i.invoice_number).join(', '), total: add('total_amount'), received: add('paid_amount'), balance: add('balance') } : null;
+    return { ...c, items, attachments, history, bill, next_statuses: CASE_FLOW[c!.status] };
   }
   /** The order on paper, laid out like the form it was entered in. */
   @Can('cases.view') @Get(':id/print')
@@ -101,21 +108,36 @@ class CasesController {
   history(@Param('id') id: string) { return this.db.many('SELECT h.*, u.full_name changed_by_name FROM case_status_history h LEFT JOIN users u ON u.id=h.changed_by WHERE case_id=$1 ORDER BY h.created_at', [id]); }
 
   @Can('cases.manage') @Post()
-  async create(@Me() me: Actor, @Body(v(create)) { items, new_patient, allow_duplicate, ...b }: any) {
-    const id = await this.db.tx(async (q) => {
-      await findActive(q, 'doctors', b.doctor_id);
-      if (new_patient) {
-        if (!me.permissions.includes('patients.create')) throw new ForbiddenException('You do not have permission to add a new patient');
-        b.patient_id = (await registerPatient(q, me, { ...new_patient, doctor_id: b.doctor_id, allow_duplicate })).id;
-      } else await findActive(q, 'patients', b.patient_id);
-      const c = await q.insert('cases', { ...b, created_by: me.id, case_number: await nextNumber(q, 'CASE') });
-      await this.addLines(q, me, c.id, items);
-      await q.insert('case_status_history', { case_id: c.id, new_status: 'NEW', changed_by: me.id });
-      if (!(await q.one('SELECT id FROM patient_doctors WHERE patient_id=$1 AND doctor_id=$2 AND end_date IS NULL', [b.patient_id, b.doctor_id]))) await q.insert('patient_doctors', { patient_id: b.patient_id, doctor_id: b.doctor_id });
-      await audit(q, me, 'CREATE', 'laboratory', 'case', c.id, null, { ...b, items });
-      return c.id;
-    });
+  async create(@Me() me: Actor, @Headers('idempotency-key') key: string, @Body(v(create)) body: any) {
+    if (!body.account) return this.one(await this.db.tx((q) => this.add(q, me, body)));
+    const { account } = body, received = cents(account.received ?? 0), may = (p: string) => me.permissions.includes(p);
+    if (!may('invoices.create') || !may('invoices.approve')) throw new ForbiddenException('You do not have permission to make invoices');
+    if (received && !may('payments.record')) throw new ForbiddenException('You do not have permission to receive payments');
+    if (received && !account.payment_method) throw new UnprocessableEntityException('Choose how the money was received');
+    // The order, its invoice and the money are saved together, once.
+    const { id } = await this.db.tx((q) => idempotent(q, 'case', key, me, body, async () => {
+      const caseId = await this.add(q, me, body), c = await find(q, 'cases', caseId, 'Case'), now = today();
+      const invoice = await createInvoice(q, me, { invoice_type: 'LAB', case_id: caseId, invoice_date: c.received_date > now ? now : c.received_date });
+      await issueInvoice(q, me, invoice);
+      const doctor = { type: 'DOCTOR' as const, id: c.doctor_id };
+      if (received) await takePayment(q, me, doctor, { amount: money(received), payment_method: account.payment_method, payment_date: now }, await oldestFirst(q, doctor, received, invoice));
+      return caseId;
+    }));
     return this.one(id);
+  }
+  private async add(q: Q, me: Actor, { items, new_patient, allow_duplicate, account, ...input }: any): Promise<string> {
+    const b = { ...input };
+    await findActive(q, 'doctors', b.doctor_id);
+    if (new_patient) {
+      if (!me.permissions.includes('patients.create')) throw new ForbiddenException('You do not have permission to add a new patient');
+      b.patient_id = (await registerPatient(q, me, { ...new_patient, doctor_id: b.doctor_id, allow_duplicate })).id;
+    } else await findActive(q, 'patients', b.patient_id);
+    const c = await q.insert('cases', { ...b, created_by: me.id, case_number: await nextNumber(q, 'CASE') });
+    await this.addLines(q, me, c.id, items);
+    await q.insert('case_status_history', { case_id: c.id, new_status: 'NEW', changed_by: me.id });
+    if (!(await q.one('SELECT id FROM patient_doctors WHERE patient_id=$1 AND doctor_id=$2 AND end_date IS NULL', [b.patient_id, b.doctor_id]))) await q.insert('patient_doctors', { patient_id: b.patient_id, doctor_id: b.doctor_id });
+    await audit(q, me, 'CREATE', 'laboratory', 'case', c.id, null, { ...b, items });
+    return c.id;
   }
   @Can('cases.manage') @Patch(':id')
   async update(@Me() me: Actor, @Param('id') id: string, @Body(v(update)) b: any) {
