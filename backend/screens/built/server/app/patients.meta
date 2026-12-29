@@ -1,0 +1,38 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/(app)/layout,_N_T_/(app)/patients/layout,_N_T_/(app)/patients/page,_N_T_/patients"
+  },
+  "segmentPaths": [
+    "/_tree",
+    "/!KGFwcCk/patients/__PAGE__"
+  ],
+  "prefetchHints": {
+    "hints": 64,
+    "slots": {
+      "children": {
+        "hints": 96,
+        "slots": {
+          "children": {
+            "hints": 96,
+            "slots": {
+              "children": {
+                "hints": 160,
+                "slots": null
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/d7d0f3118524d8010c9bda36e5d2b444c0626c4815dd437f93704061ab3499b3/$/patients",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/(app)/patients/page"
+    },
+    "isFallback": false
+  }
+}

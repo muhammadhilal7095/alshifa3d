@@ -4,8 +4,8 @@ import path from 'node:path';
 
 /** The screens, if they were built next to this program. */
 async function screens(dir: string) {
-  if (!existsSync(path.join(dir, '.next/BUILD_ID'))) return undefined;
-  const web = require(path.join(dir, 'node_modules/next'))({ dev: false, dir });
+  if (!existsSync(path.join(dir, 'built/BUILD_ID'))) return undefined;
+  const web = require('next')({ dev: false, dir });
   await web.prepare();
   const show = web.getRequestHandler();
   return (req: any, res: any, next: (e: unknown) => void) => { show(req, res).catch(next); };

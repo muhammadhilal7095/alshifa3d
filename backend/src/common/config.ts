@@ -37,7 +37,7 @@ export const config = {
   // Outside the program folder in production, so a new deployment does not delete uploaded files.
   storageDir: path.resolve(projectRoot, env.STORAGE_DIR ?? (production ? path.join(os.homedir(), 'alshifa-files') : 'storage')),
   /** The built screens. When they are there, this program serves them too, so one website runs everything. */
-  webDir: path.join(projectRoot, 'frontend'),
+  webDir: path.join(backendRoot, 'screens'),
   migrationsDir: env.MIGRATIONS_DIR ?? [path.join(backendRoot, 'migrations'), path.resolve(__dirname, '../../migrations')].find((d) => existsSync(d))! /* some hosts keep only the built folder */,
   smtpUrl: env.SMTP_URL,
   mailFrom: env.MAIL_FROM,

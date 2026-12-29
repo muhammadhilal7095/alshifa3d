@@ -5,8 +5,12 @@
   "description": "AL SHIFA Dental Management System",
   "main": "server.js",
   "scripts": {
-    "build": "npm --prefix backend ci --omit=dev && npm --prefix frontend ci && npm --prefix backend run build && npm --prefix frontend run build",
-    "start": "node server.js"
+    "postinstall": "node prepare.cjs",
+    "build": "node prepare.cjs",
+    "start": "node server.js",
+    "screens": "node screens.mjs"
   },
-  "engines": { "node": ">=22" }
+  "engines": {
+    "node": ">=22"
+  }
 }

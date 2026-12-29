@@ -1,0 +1,3 @@
+module.exports=[29394,a=>{"use strict";var b=a.i(87924),c=a.i(50944),d=a.i(56965),e=a.i(20829),f=a.i(53250),g=a.i(81926);a.s(["default",0,function(){let{id:a}=(0,c.useParams)(),{data:h,error:i}=(0,f.useGet)(`/payroll/periods/${a}`);return i?(0,b.jsx)(e.Note,{children:i.message}):h?(0,b.jsxs)(b.Fragment,{children:[(0,b.jsx)(e.PageHeader,{title:`${h.period_name} salaries`,sub:`${(0,g.O)(h.start_date)} to ${(0,g.O)(h.end_date)}`}),(0,b.jsx)(d.l,{p:h,leave:"/payroll?tab=all"})]}):(0,b.jsx)(e.Loading,{})}])}];
+
+//# sourceMappingURL=app_%28app%29_payroll_%5Bid%5D_page_tsx_0maw0vuuqi1nf._.js.map
