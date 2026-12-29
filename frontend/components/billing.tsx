@@ -8,7 +8,7 @@ import { useSaved } from './saved';
 import { countTeeth, FULL, TeethPicker } from './teeth';
 import { Button, Modal, Table } from './ui';
 
-export interface LineRow { key: number; /** work not in the price list yet */ added?: boolean; /** one price for all the teeth together */ whole?: boolean; service_id: string | null; description: string; tooth?: string; quantity: string; unit_price: string; discount: string }
+export interface LineRow { key: number; /** work not in the price list yet */ added?: boolean; /** typed as work, but not chosen from the list */ typed?: string; /** one price for all the teeth together */ whole?: boolean; service_id: string | null; description: string; tooth?: string; quantity: string; unit_price: string; discount: string }
 let n = 0;
 export const newLine = (x: Partial<LineRow> = {}): LineRow => ({ key: ++n, service_id: null, description: '', quantity: '1', unit_price: '', discount: '', ...x });
 export const linesTotal = (ls: LineRow[]) => sum(ls.map((l) => lineAmount(l.quantity, l.unit_price, l.discount)));
@@ -28,8 +28,9 @@ export function OrderWork({ value, onChange, canAdd }: { value: LineRow[]; onCha
     return <section key={l.key} aria-label={`Work ${i + 1}`} className="space-y-3 border-t border-line pt-4">
       {value.length > 1 && <div className="flex items-center justify-between gap-3"><h3 className="font-semibold text-brand">Work {i + 1}</h3><Button small variant="ghost" aria-label={`Remove line ${i + 1}`} onClick={() => onChange(value.filter((x) => x.key !== l.key))}><Trash2 size={15} />Remove</Button></div>}
       <div className="grid grid-cols-2 items-start gap-x-4 gap-y-3 sm:grid-cols-[minmax(0,1fr)_130px_150px]">
-        <div className="col-span-2 sm:col-span-1"><Field label="Work" required hint={l.added ? 'New work. Its price is saved for next time.' : undefined}>{(p) => <Picker {...p} key={l.service_id ?? 'none'} kind="labService" placeholder={canAdd ? 'Choose, or type a new one' : 'Choose the work'} aria-label={`Service, line ${i + 1}`} value={l.service_id ?? (l.added ? 'new' : null)} text={l.description} onAdd={canAdd ? (name) => set(l.key, { service_id: null, added: true, description: name }) : undefined}
-          onPick={(r) => set(l.key, r ? { added: false, service_id: r.id, description: r.service_name, unit_price: String(Number(r.default_unit_price)) } : { service_id: null, added: false, description: '' })} />}</Field></div>
+        <div className="col-span-2 sm:col-span-1"><Field label="Work (optional)" hint={l.added ? 'New work. Its price is saved for next time.' : undefined}>{(p) => <Picker {...p} key={l.service_id ?? 'none'} kind="labService" placeholder={canAdd ? 'Choose, or type a new one' : 'Choose the work'} aria-label={`Service, line ${i + 1}`} value={l.service_id ?? (l.added ? 'new' : null)} text={l.description} onAdd={canAdd ? (name) => set(l.key, { service_id: null, added: true, typed: undefined, description: name }) : undefined}
+          onLeave={(typed) => set(l.key, { typed })} onPick={(r) => set(l.key, r ? { added: false, typed: undefined, service_id: r.id, description: r.service_name, unit_price: String(Number(r.default_unit_price)) } : { service_id: null, added: false, typed: undefined, description: '' })} />}</Field>
+          {l.typed && <p className="mt-1 text-[13px] text-warn">“{l.typed}” was not chosen from the list. Choose it, or <button type="button" className="font-semibold underline" onClick={() => set(l.key, { typed: undefined })}>save without a work name</button>.</p>}</div>
         {number(l, i, 'unit_price', 'Price', 'Price')}
         {byTooth ? <Field label="Price is for">{(p) => <select {...p} aria-label={`Price is for, line ${i + 1}`} className="control" value={l.whole ? 'whole' : 'each'} onChange={(e) => set(l.key, e.target.value === 'whole' ? { whole: true, quantity: '1' } : { whole: false, quantity: String(teeth) })}><option value="each">Each tooth</option><option value="whole">Whole work</option></select>}</Field> : number(l, i, 'quantity', 'How many', 'Qty')}
       </div>

@@ -14,9 +14,10 @@ import { oldestFirst, takePayment } from './payments.module';
 import { registerPatient } from './patients.module';
 import { labWork, priceLines } from './services.module';
 
-/** Without service_id, new_service names work to add to the price list. */
+/** Without service_id, new_service names work to add to the price list. With neither, the line is only teeth and a price. */
+const UNNAMED = 'Laboratory work';
 const item = z.object({ service_id: optUuid, new_service: z.preprocess((x) => x || undefined, name(180).optional()), particulars: text(500), tooth_number: text(160), units: quantity.default('1'), unit_price: optAmount, discount: optAmount });
-const itemPatch = item.omit({ new_service: true }).partial().extend({ service_id: uuid.optional(), units: quantity.optional() });
+const itemPatch = item.omit({ new_service: true }).partial().extend({ units: quantity.optional() });
 const priority = z.enum(['LOW', 'NORMAL', 'HIGH', 'URGENT']);
 const fields = { patient_id: uuid, doctor_id: uuid, received_date: optDate.transform((d) => d ?? undefined), expected_delivery_date: optDate, case_type: text(100), priority: priority.optional(), instructions: text(5000), notes: text(5000) };
 /** With `account` the order goes on the doctor's account at once, as on the paper sheet: its invoice is made and the money received is recorded. */
@@ -43,8 +44,8 @@ class CasesController {
   private async addLines(q: Q, me: Actor, caseId: string, input: any[]) {
     const items: any[] = [];
     for (const [n, { new_service, ...i }] of input.entries()) {
-      if (!i.service_id && !new_service) throw new UnprocessableEntityException(`Line ${n + 1}: choose the work`);
-      items.push(i.service_id ? i : { ...i, service_id: (await labWork(q, me, new_service, i.unit_price)).id });
+      if (!i.service_id && !new_service && i.unit_price === undefined) throw new UnprocessableEntityException(`Line ${n + 1}: enter the price`);
+      items.push(i.service_id ? i : !new_service ? { ...i, particulars: i.particulars || UNNAMED } : { ...i, service_id: (await labWork(q, me, new_service, i.unit_price)).id });
     }
     const { lines } = await priceLines(q, 'LAB', items.map((i) => ({ ...i, description: i.particulars, quantity: i.units })));
     const out: Row[] = [], { next } = (await q.one('SELECT COALESCE(max(position)+1,0) next FROM case_items WHERE case_id=$1', [caseId]))!;
@@ -87,7 +88,7 @@ class CasesController {
     await find(this.db, 'cases', id, 'Case');
     const [c, items, attachments, history, bills] = await Promise.all([
       this.db.one(`SELECT ${SELECT} FROM ${FROM} WHERE c.id=$1`, [id]),
-      this.db.many('SELECT ci.*, s.service_name FROM case_items ci JOIN services s ON s.id=ci.service_id WHERE case_id=$1 ORDER BY position, particulars', [id]),
+      this.db.many('SELECT ci.*, s.service_name FROM case_items ci LEFT JOIN services s ON s.id=ci.service_id WHERE case_id=$1 ORDER BY position, particulars', [id]),
       this.db.many('SELECT id,file_name,mime_type,file_size,created_at FROM case_attachments WHERE case_id=$1 ORDER BY created_at', [id]),
       this.history(id),
       this.db.many("SELECT i.id, i.invoice_number, i.total_amount, b.paid_amount, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE i.case_id=$1 AND i.issued_at IS NOT NULL AND i.status<>'VOID' ORDER BY i.invoice_number", [id]),
@@ -178,7 +179,7 @@ class CasesController {
       const old = await find(q, 'case_items', itemId, 'Item', true);
       if (old.case_id !== id) throw new UnprocessableEntityException('That item belongs to another case');
       const m: Row = { ...old, ...Object.fromEntries(Object.entries(b).filter(([, x]) => x !== undefined)) };
-      const { lines: [l] } = await priceLines(q, 'LAB', [{ service_id: m.service_id, description: m.particulars, quantity: m.units, unit_price: m.unit_price, discount: m.discount }]);
+      const { lines: [l] } = await priceLines(q, 'LAB', [{ service_id: m.service_id, description: m.particulars || (m.service_id ? null : UNNAMED), quantity: m.units, unit_price: m.unit_price, discount: m.discount }]);
       const row = await q.update('case_items', itemId, { service_id: l.service_id, particulars: l.description, tooth_number: m.tooth_number, units: l.quantity, unit_price: l.unit_price, discount: l.discount, line_total: l.line_total });
       await audit(q, me, 'EDIT_ITEM', 'laboratory', 'case', id, old, row);
       return row;

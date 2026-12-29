@@ -29,7 +29,8 @@ const PICKS = {
 export type PickKind = keyof typeof PICKS;
 
 /** Type-to-search selector for records. With onAdd, a name that is not in the list can be added as a new one. */
-export function Picker({ kind, value, text, onPick, onAdd, id, disabled, placeholder, ...aria }: { kind: PickKind; value?: string | null; text?: string | null; onPick: (r: Row | null) => void; onAdd?: (name: string) => void; id?: string; disabled?: boolean; placeholder?: string; 'aria-invalid'?: boolean; 'aria-label'?: string }) {
+/** onLeave gets what was typed when the person leaves without choosing. */
+export function Picker({ kind, value, text, onPick, onAdd, onLeave, id, disabled, placeholder, ...aria }: { kind: PickKind; value?: string | null; text?: string | null; onPick: (r: Row | null) => void; onAdd?: (name: string) => void; onLeave?: (typed: string) => void; id?: string; disabled?: boolean; placeholder?: string; 'aria-invalid'?: boolean; 'aria-label'?: string }) {
   const p = PICKS[kind];
   const [open, setOpen] = useState(false), [term, setTerm] = useState(''), [debounced, setDebounced] = useState(''), [active, setActive] = useState(0), [chosen, setChosen] = useState<string | null>(null);
   const list = useId();
@@ -40,7 +41,7 @@ export function Picker({ kind, value, text, onPick, onAdd, id, disabled, placeho
   const typed = term.trim(), settled = !loading && !!data && debounced === term, canAdd = open && !!onAdd && settled && typed.length > 1 && !(kind.endsWith('Service') && rows.some((r) => p.text(r).toLowerCase() === typed.toLowerCase()));
   const add = () => { setChosen(typed); onAdd!(typed); setOpen(false); setTerm(''); }, last = rows.length - (canAdd ? 0 : 1);
   return (
-    <div className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) { if (canAdd && !rows.length) add(); else { setOpen(false); setTerm(''); } } }}>
+    <div className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) { if (canAdd && !rows.length) add(); else { if (open && typed) onLeave?.(typed); setOpen(false); setTerm(''); } } }}>
       <input {...aria} id={id} role="combobox" aria-expanded={open} aria-controls={list} aria-activedescendant={open && rows[active] ? `${list}-${active}` : undefined} autoComplete="off" disabled={disabled} className="control" placeholder={placeholder ?? 'Search…'}
         value={open ? term : value ? (chosen ?? text ?? '') : ''} onFocus={() => { setOpen(true); setActive(0); }} onChange={(e) => { setTerm(e.target.value); setOpen(true); setActive(0); if (value && !e.target.value) onPick(null); }}
         onKeyDown={(e) => {

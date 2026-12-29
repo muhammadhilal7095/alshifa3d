@@ -2,4 +2,4 @@
 :HL["/_next/static/media/figtree-s.p.44xuxjx07qeui.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"reset-password","h":96,"c":"$Q2"}]]
-0:{"b":"8vDWANnevhaF4VKUN-2Hc","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"BQRRe8jvPkb7fNsgsNLA_","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

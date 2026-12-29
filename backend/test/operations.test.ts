@@ -176,7 +176,7 @@ test('an order can bring its own new patient and new work, saved together or not
   // refusals leave nothing behind
   const before = await count(), base = { doctor_id: a.id, new_patient: { full_name: 'Order Two' } };
   assert.equal((await s.admin.fail('POST', '/cases', { ...base, items: [{ new_service: 'Emax onlay' }] })).status, 422);
-  assert.equal((await s.admin.fail('POST', '/cases', { ...base, items: [{}] })).status, 422);
+  assert.equal((await s.admin.fail('POST', '/cases', { ...base, items: [{}] })).status, 422); // neither work nor price
   assert.equal((await s.admin.fail('POST', '/cases', { doctor_id: a.id, items: [{ service_id: work.id }] })).status, 400);
   assert.equal((await s.admin.fail('POST', '/cases', { ...base, patient_id: c.patient_id, items: [{ service_id: work.id }] })).status, 400);
   const again = { doctor_id: a.id, new_patient: { full_name: 'order patient', phone: '+92 300 1112223' }, items: [{ service_id: work.id }] };
@@ -209,6 +209,18 @@ test('an order can go on the account at once, like a row of the paper sheet', as
   const lab = await s.makeUser('Laboratory Staff', 'labacct'); assert.equal((await lab.send('POST', '/cases', { ...order, account: {} })).status, 403); assert.equal((await lab.send('POST', '/cases', order)).status, 201);
   // without an account it stays an order only
   const plain = await s.admin.post('/cases', order); assert.equal(plain.bill, null); assert.equal(plain.invoiced, false);
+});
+
+test('the work of an order may be left empty', async () => {
+  const [d, p, sv] = [await s.make.doctor(), await s.make.patient(), await s.make.service()], count = (await s.admin.get('/services?limit=100')).length;
+  const c = await s.admin.post('/cases', { doctor_id: d.id, patient_id: p.id, received_date: today(), items: [{ service_id: '', tooth_number: '11, 12', units: 2, unit_price: 4000 }], account: { received: 3000, payment_method: 'CASH' } });
+  assert.equal(c.items.length, 1); assert.equal(c.items[0].service_id, null); assert.equal(c.items_summary, 'Laboratory work'); assert.equal(c.total, '8000.00'); assert.equal(c.bill.balance, '5000.00');
+  const row = (await s.admin.get(`/doctors/${d.id}/lab-sheet?month=${today().slice(0, 7)}`)).rows[0]; assert.equal(row.particulars, 'Laboratory work'); assert.equal(row.teeth, '11, 12'); assert.equal(row.price, '8000.00');
+  assert.equal((await s.admin.send('GET', `/cases/${c.id}/print`)).status, 200); assert.equal((await s.admin.get('/services?limit=100')).length, count); // nothing added to the price list
+  // named later, and emptied again; other edits leave the work alone
+  const e = await s.admin.post('/cases', { doctor_id: d.id, patient_id: p.id, items: [{ unit_price: 100 }] }), at = `/cases/${e.id}/items/${e.items[0].id}`, edit = async (b: object) => { const r = await s.admin.send('PATCH', at, b); assert.equal(r.status, 200, JSON.stringify(r.body)); return (await s.admin.get(`/cases/${e.id}`)).items[0]; };
+  assert.equal((await edit({ service_id: sv.id, particulars: null })).particulars, sv.service_name); const kept = await edit({ units: 3 }); assert.equal(kept.service_id, sv.id); assert.equal(kept.line_total, '300.00');
+  const none = await edit({ service_id: '', particulars: null }); assert.equal(none.service_id, null); assert.equal(none.particulars, 'Laboratory work');
 });
 
 test('an order prints as its own slip, also with a full denture, typed teeth and many works', async () => {
