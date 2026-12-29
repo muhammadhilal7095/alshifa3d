@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, HttpException, Injectable, Module, Post, Req, Res, UnauthorizedException, UseGuards, BadRequestException } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import * as argon2 from 'argon2';
+import { argon2id, argon2Verify } from 'hash-wasm';
 import { randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
 import nodemailer from 'nodemailer';
@@ -10,7 +10,9 @@ import { audit } from '../common/records';
 import { password, v, z } from '../common/validation';
 import { Db, Q } from '../database/db';
 
-export const hashPassword = (p: string) => argon2.hash(p, { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 });
+// WebAssembly rather than a native library: that one needs a newer Linux than some web hosts have. The stored form is the same.
+export const hashPassword = (p: string) => argon2id({ password: p, salt: randomBytes(16), memorySize: 19456, iterations: 2, parallelism: 1, hashLength: 32, outputType: 'encoded' });
+const verify = (hash: string, password: string) => argon2Verify({ hash, password });
 export const revokeSessions = (q: Q, userId: string, except?: string) =>
   q.many('DELETE FROM sessions WHERE user_id=$1 AND id IS DISTINCT FROM $2::uuid', [userId, except ?? null]);
 const MAX_ATTEMPTS = 5, LOCK_MINUTES = 15;
@@ -29,7 +31,7 @@ export class AuthService {
     const u = await this.db.one('SELECT * FROM users WHERE lower(username)=lower($1) OR lower(email)=lower($1) ORDER BY (lower(username)=lower($1)) DESC LIMIT 1', [b.username]);
     const locked = u?.locked_until && u.locked_until > new Date();
     // Always verify something, so response time does not reveal which usernames exist.
-    const ok = await argon2.verify(u?.password_hash ?? (await dummyHash), b.password);
+    const ok = await verify(u?.password_hash ?? (await dummyHash), b.password);
     if (!u || !u.is_active || locked || !ok) {
       if (u && !locked && !ok) {
         // The lock is worked out first: MySQL uses the new count for what follows it.
@@ -54,7 +56,7 @@ export class AuthService {
 
   async change(me: Actor, b: z.infer<typeof change>) {
     const u = (await this.db.one('SELECT password_hash FROM users WHERE id=$1', [me.id]))!;
-    if (!(await argon2.verify(u.password_hash, b.current_password))) throw new BadRequestException('Your current password is incorrect');
+    if (!(await verify(u.password_hash, b.current_password))) throw new BadRequestException('Your current password is incorrect');
     if (b.current_password === b.new_password) throw new BadRequestException('Choose a different password');
     const password_hash = await hashPassword(b.new_password);
     await this.db.tx(async (q) => {
