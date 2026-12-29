@@ -16,13 +16,15 @@ export async function audit(q: Q, me: Actor | null, action: string, module: stri
 export type DocType = 'PATIENT' | 'DOCTOR' | 'CASE' | 'INVOICE' | 'PAYMENT' | 'APPOINTMENT' | 'EXPENSE' | 'SALARY' | 'EMPLOYEE' | 'CREDIT_NOTE' | 'REFUND' | 'ADVANCE';
 /** Row-locked, so numbers are unique and have no gaps when a transaction rolls back. */
 export async function nextNumber(q: Q, type: DocType): Promise<string> {
-  const s = await q.one('UPDATE document_sequences SET next_number = next_number + 1 WHERE document_type=$1 RETURNING prefix, financial_year, next_number - 1 AS n', [type]);
+  const s = await q.one('SELECT prefix, financial_year, next_number AS n FROM document_sequences WHERE document_type=$1 FOR UPDATE', [type]);
   if (!s) throw new Error(`No document sequence for ${type}. Run the seed.`);
+  await q.many('UPDATE document_sequences SET next_number = next_number + 1 WHERE document_type=$1', [type]);
   if (type === 'EMPLOYEE') return `${[s.prefix, s.financial_year && `${s.financial_year}-`].filter(Boolean).join('')}${String(s.n).padStart(4, '0')}`; // AS0001
   return [s.prefix, s.financial_year, String(s.n).padStart(5, '0')].filter(Boolean).join('-');
 }
 
 export async function find(q: Q, table: string, id: string, label: string, lock = false): Promise<Row> {
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw new BadRequestException('Invalid value in request');
   const r = await q.one(`SELECT * FROM ${table} WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [id]);
   if (!r) throw new NotFoundException(`${label} not found`);
   return r;
@@ -34,8 +36,9 @@ export async function find(q: Q, table: string, id: string, label: string, lock 
 export async function remove(q: Q, me: Actor, table: string, id: string, o: { label: string; module: string; type: string; needs: [table: string, where: string, why: string][]; parts: [table: string, where: string][]; files?: [table: string, where: string] }): Promise<string[]> {
   const old = await find(q, table, id, o.label, true);
   for (const [t, where, why] of o.needs) if (await q.one(`SELECT 1 FROM ${t} WHERE ${where} LIMIT 1`, [id])) throw new UnprocessableEntityException(why);
-  const kept: Row = {}, files = o.files ? await q.many(`DELETE FROM ${o.files[0]} WHERE ${o.files[1]} RETURNING file_name, storage_key`, [id]) : [];
-  for (const [t, where] of o.parts) kept[t] = await q.many(`DELETE FROM ${t} WHERE ${where} RETURNING *`, [id]);
+  const take = async (t: string, where: string) => { const rows = await q.many(`SELECT * FROM ${t} WHERE ${where} FOR UPDATE`, [id]); if (rows.length) await q.many(`DELETE FROM ${t} WHERE ${where}`, [id]); return rows; };
+  const kept: Row = {}, files = o.files ? await take(...o.files) : [];
+  for (const [t, where] of o.parts) kept[t] = await take(t, where);
   await q.many(`DELETE FROM ${table} WHERE id=$1`, [id]);
   await audit(q, me, 'DELETE', o.module, o.type, id, { ...old, ...kept, files: files.map((f) => f.file_name) });
   return files.map((f) => f.storage_key);
@@ -54,11 +57,11 @@ export async function checkMethod(q: Q, method: string) {
 
 /**
  * Makes a money-moving request safe to retry. The first call runs; a repeat with the same key and body
- * returns the original record. The advisory lock makes a simultaneous double-click wait for the first.
+ * returns the original record. The lock makes a simultaneous double-click wait for the first.
  */
 export async function idempotent(q: Q, scope: string, key: string | undefined, me: Actor, body: unknown, run: () => Promise<string>): Promise<{ id: string; replayed: boolean }> {
   if (!key || key.length > 100) throw new BadRequestException('An Idempotency-Key header (max 100 characters) is required');
-  await q.one('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${scope}:${key}`]);
+  await q.lock(`${scope}:${key}`);
   const hash = sha256(JSON.stringify([me.id, body]));
   const seen = await q.one('SELECT * FROM idempotency_keys WHERE scope=$1 AND key=$2', [scope, key]);
   if (seen) {

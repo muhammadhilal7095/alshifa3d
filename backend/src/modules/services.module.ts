@@ -37,7 +37,7 @@ export async function priceLines(q: Q, department: 'CLINIC' | 'LAB', items: Line
 
 /** The laboratory work with this name, added to the price list when it is not there yet. */
 export async function labWork(q: Q, me: Actor, service_name: string, price?: string): Promise<Row> {
-  await q.one("SELECT pg_advisory_xact_lock(hashtext('services'))"); // two people adding the same work get one entry
+  await q.lock('services'); // two people adding the same work get one entry
   const known = await q.one("SELECT * FROM services WHERE lower(service_name)=lower($1) AND is_active AND department IN ('LAB','BOTH') ORDER BY created_at LIMIT 1", [service_name]);
   if (known) return known;
   if (!me.permissions.includes('services.manage')) throw new ForbiddenException('You do not have permission to add new work to the price list');

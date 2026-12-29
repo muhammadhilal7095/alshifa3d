@@ -11,11 +11,17 @@ async function screens(dir: string) {
   return (req: any, res: any, next: (e: unknown) => void) => { show(req, res).catch(next); };
 }
 
+async function empty() {
+  const { Db } = await import('./database/db.js'), db = new Db();
+  try { return !(await db.one('SELECT id FROM users LIMIT 1')); } finally { await db.onApplicationShutdown(); }
+}
+
 async function start() {
-  const { config } = await import('./common/config.js');
+  const { config, isMysql } = await import('./common/config.js');
   if (config.production) { // a host only runs this file, so it also prepares the database
     const { migrate } = await import('./database/migrate.js'), { seed } = await import('./database/seed.js');
     await migrate();
+    if (isMysql && !process.env.ADMIN_PASSWORD && await empty()) throw new Error('EMPTY');
     const password = await seed();
     if (password) console.log(process.env.ADMIN_PASSWORD ? 'Admin account created: username admin, with the password from ADMIN_PASSWORD.' : `Admin account created: username admin, password ${password}`);
   }
@@ -28,16 +34,18 @@ async function start() {
 /** Says in plain words what to correct. Never shows the link, a password or the error itself. */
 function advice(e: any) {
   const text = String(e?.message ?? ''), code = String(e?.code ?? '');
+  if (text === 'EMPTY') return 'The database is ready, and it is empty. To bring in earlier records, import the data file in phpMyAdmin and open this page again after a minute. To begin with nothing, add ADMIN_PASSWORD under Environment variables.';
   if (/^(DATABASE_URL|APP_ORIGIN) must be/.test(text)) return `${text}.`;
-  if (['28P01', '28000'].includes(code)) return 'The database refused the password in DATABASE_URL. Copy the link again from Neon.';
-  if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN', '3D000'].includes(code) || e instanceof AggregateError) return 'The database in DATABASE_URL cannot be reached. Copy the link again from Neon.';
+  if (['28P01', '28000', 'ER_ACCESS_DENIED_ERROR'].includes(code)) return 'The database refused the user name or password in DATABASE_URL.';
+  if (code === 'ER_DBACCESS_DENIED_ERROR' || code === 'ER_BAD_DB_ERROR') return 'The database name in DATABASE_URL is wrong, or this user may not open it.';
+  if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN', '3D000'].includes(code) || e instanceof AggregateError) return 'The database in DATABASE_URL cannot be reached. Check the address and the port in the link.';
   return 'The reason is in the runtime log of the hosting panel.';
 }
 start().catch((e) => {
-  console.error(e);
+  console.error(e?.message === 'EMPTY' ? advice(e) : e);
   if (process.env.NODE_ENV !== 'production') process.exit(1);
   // The reason is shown for a minute instead of an empty 503 page; then the host starts the program again.
-  const page = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>AL SHIFA</title><body style="font:17px/1.6 system-ui;max-width:36rem;margin:18vh auto;padding:0 1.5rem;color:#10262b"><h1 style="font-size:1.6rem">The system could not start</h1><p>${advice(e)}</p><p style="color:#50666c">Correct it under Environment variables, then deploy again.</p>`;
+  const page = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>AL SHIFA</title><body style="font:17px/1.6 system-ui;max-width:36rem;margin:18vh auto;padding:0 1.5rem;color:#10262b"><h1 style="font-size:1.6rem">${e?.message === 'EMPTY' ? 'Almost ready' : 'The system could not start'}</h1><p>${advice(e)}</p>${e?.message === 'EMPTY' ? '' : '<p style="color:#50666c">Correct it under Environment variables, then deploy again.</p>'}`;
   const port = process.env.PORT || '4000';
   createServer((_, res) => { res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '60' }); res.end(page); }).on('error', () => process.exit(1)).listen(/^\d+$/.test(port) ? Number(port) : port);
   setTimeout(() => process.exit(1), 60_000);

@@ -202,7 +202,10 @@ test('undo: the payment, its advance cut and the lock all go back, for one day',
   x = await s.admin.post(`/payroll/${r.id}/undo`); assert.equal(x.payment_status, 'UNPAID'); assert.equal(x.salary_number, null); assert.equal(await owed(), '3000.00');
   assert.equal((await s.admin.patch(`/payroll/${r.id}`, { bonus: 500 })).net_salary, '17500.00');
   assert.equal((await pay(17500)).can_undo, true); assert.equal(await owed(), '0.00');
-  await s.db.many('ALTER TABLE salary_payments DISABLE TRIGGER trg_guard'); await s.db.many("UPDATE salary_payments SET created_at=now()-interval '2 days' WHERE salary_record_id=$1", [r.id]); await s.db.many('ALTER TABLE salary_payments ENABLE TRIGGER trg_guard');
+  const mysql = process.env.DATABASE_URL!.startsWith('mysql:');
+  await s.db.many(mysql ? 'DROP TRIGGER salary_payments_no_update' : 'ALTER TABLE salary_payments DISABLE TRIGGER trg_guard'); await s.db.many("UPDATE salary_payments SET created_at=now()-interval '2 days' WHERE salary_record_id=$1", [r.id]);
+  if (mysql) await (await import('../src/database/migrate.js')).ensureGuards(); else await s.db.many('ALTER TABLE salary_payments ENABLE TRIGGER trg_guard');
+  await assert.rejects(s.db.many('UPDATE salary_payments SET amount=1 WHERE salary_record_id=$1', [r.id]), /cannot be changed/);
   assert.equal((await s.admin.fail('POST', `/payroll/${r.id}/undo`)).status, 422);
   await assert.rejects(s.db.many('DELETE FROM salary_payments WHERE salary_record_id=$1', [r.id]));
 });

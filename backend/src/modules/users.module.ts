@@ -3,7 +3,7 @@ import { Actor, Can, Me } from '../common/auth';
 import { list, Query as Qs } from '../common/list';
 import { audit, find } from '../common/records';
 import { email, name, password, phone, text, uuid, v, z } from '../common/validation';
-import { Db, Q } from '../database/db';
+import { Db, Q, Row } from '../database/db';
 import { hashPassword, revokeSessions } from './auth.module';
 
 const base = {
@@ -15,8 +15,12 @@ const update = z.object({ ...base, password }).partial();
 const status = z.object({ is_active: z.boolean() });
 const role = z.object({ name: name(80), description: text() });
 const perms = z.object({ permissions: z.array(z.string()).transform((a) => [...new Set(a)]) });
-const COLS = `u.id,u.full_name,u.username,u.email,u.phone,u.is_active,u.must_change_password,u.last_login_at,u.created_at,
-  COALESCE((SELECT json_agg(json_build_object('id',r.id,'name',r.name)) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id),'[]') roles`;
+const COLS = `u.id,u.full_name,u.username,u.email,u.phone,u.is_active,u.must_change_password,u.last_login_at,u.created_at`;
+async function withRoles(q: Q, users: Row[]) {
+  const all = users.length ? await q.many('SELECT ur.user_id, r.id, r.name FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id = ANY($1) ORDER BY r.name', [users.map((u) => u.id)]) : [];
+  return users.map((u) => ({ ...u, roles: all.filter((r) => r.user_id === u.id).map(({ id, name }) => ({ id, name })) }));
+}
+const shown = async (q: Q, id: string) => (await withRoles(q, await q.many(`SELECT ${COLS} FROM users u WHERE u.id=$1`, [id])))[0];
 
 /** Nobody can hand out, or take over, more access than they hold. */
 async function assertWithinReach(q: Q, me: Actor, roleIds: string[]) {
@@ -36,8 +40,10 @@ async function assertSuperRemains(q: Q) {
 class UsersController {
   constructor(private db: Db) {}
   @Can('users.manage') @Get()
-  all(@Query() query: Qs) {
-    return list(this.db, query, { select: COLS, from: 'users u', search: ['u.full_name', 'u.username', 'u.email'], sort: { full_name: 'u.full_name' }, defaultSort: 'u.full_name' });
+  async all(@Query() query: Qs) {
+    const page = await list(this.db, query, { select: COLS, from: 'users u', search: ['u.full_name', 'u.username', 'u.email'], sort: { full_name: 'u.full_name' }, defaultSort: 'u.full_name' });
+    page.items = await withRoles(this.db, page.items);
+    return page;
   }
   @Can('users.manage') @Post()
   async create(@Me() me: Actor, @Body(v(create)) { role_ids, password, ...b }: any) {
@@ -47,7 +53,7 @@ class UsersController {
       const u = await q.insert('users', { ...b, password_hash, must_change_password: true });
       for (const role_id of role_ids) await q.insert('user_roles', { user_id: u.id, role_id });
       await audit(q, me, 'CREATE', 'users', 'user', u.id, null, { ...b, role_ids });
-      return q.one(`SELECT ${COLS} FROM users u WHERE u.id=$1`, [u.id]);
+      return shown(q, u.id);
     });
   }
   @Can('users.manage') @Patch(':id')
@@ -66,7 +72,7 @@ class UsersController {
       }
       if (password) await revokeSessions(q, id, me.session_id);
       await audit(q, me, role_ids ? 'PERMISSION_CHANGE' : 'UPDATE', 'users', 'user', id, { ...old, role_ids: oldRoles }, { ...b, role_ids, password_reset: !!password });
-      return q.one(`SELECT ${COLS} FROM users u WHERE u.id=$1`, [id]);
+      return shown(q, id);
     });
   }
   @Can('users.manage') @Patch(':id/status')
@@ -79,7 +85,7 @@ class UsersController {
       if (!b.is_active) await revokeSessions(q, id);
       await assertSuperRemains(q);
       await audit(q, me, 'STATUS', 'users', 'user', id, { is_active: old.is_active }, b);
-      return q.one(`SELECT ${COLS} FROM users u WHERE u.id=$1`, [id]);
+      return shown(q, id);
     });
   }
 }
@@ -88,10 +94,12 @@ class UsersController {
 class RolesController {
   constructor(private db: Db) {}
   @Can('roles.manage', 'users.manage') @Get()
-  all() {
-    return this.db.many(`SELECT r.*, (SELECT count(*) FROM user_roles ur WHERE ur.role_id=r.id) users,
-      ARRAY(SELECT p.code::text FROM permissions p WHERE r.is_system OR EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id=r.id AND rp.permission_id=p.id) ORDER BY 1) permissions
-      FROM roles r ORDER BY r.is_system DESC, r.name`);
+  async all() {
+    const [roles, held] = await Promise.all([
+      this.db.many('SELECT r.*, (SELECT count(*) FROM user_roles ur WHERE ur.role_id=r.id) users FROM roles r ORDER BY r.is_system DESC, r.name'),
+      this.db.many('SELECT r.id, p.code FROM roles r JOIN permissions p ON r.is_system OR EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id=r.id AND rp.permission_id=p.id) ORDER BY p.code'),
+    ]);
+    return roles.map((r) => ({ ...r, permissions: held.filter((h) => h.id === r.id).map((h) => h.code) }));
   }
   @Can('roles.manage') @Get('permissions') permissions() { return this.db.many('SELECT code,module,description FROM permissions ORDER BY module, code'); }
   @Can('roles.manage') @Post()
@@ -118,7 +126,7 @@ class RolesController {
       const found = await q.many('SELECT id FROM permissions WHERE code = ANY($1)', [b.permissions]);
       if (found.length !== b.permissions.length) throw new UnprocessableEntityException('Unknown permission');
       await q.many('DELETE FROM role_permissions WHERE role_id=$1', [id]);
-      await q.many('INSERT INTO role_permissions(role_id,permission_id) SELECT $1, unnest($2::uuid[])', [id, found.map((x) => x.id)]);
+      for (const p of found) await q.insert('role_permissions', { role_id: id, permission_id: p.id });
       await audit(q, me, 'PERMISSION_CHANGE', 'roles', 'role', id, { permissions: old }, b);
       return b;
     });

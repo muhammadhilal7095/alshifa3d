@@ -111,7 +111,7 @@ class CasesController {
       const c = await q.insert('cases', { ...b, created_by: me.id, case_number: await nextNumber(q, 'CASE') });
       await this.addLines(q, me, c.id, items);
       await q.insert('case_status_history', { case_id: c.id, new_status: 'NEW', changed_by: me.id });
-      await q.many('INSERT INTO patient_doctors(patient_id,doctor_id) SELECT $1,$2 WHERE NOT EXISTS (SELECT 1 FROM patient_doctors WHERE patient_id=$1 AND doctor_id=$2 AND end_date IS NULL)', [b.patient_id, b.doctor_id]);
+      if (!(await q.one('SELECT id FROM patient_doctors WHERE patient_id=$1 AND doctor_id=$2 AND end_date IS NULL', [b.patient_id, b.doctor_id]))) await q.insert('patient_doctors', { patient_id: b.patient_id, doctor_id: b.doctor_id });
       await audit(q, me, 'CREATE', 'laboratory', 'case', c.id, null, { ...b, items });
       return c.id;
     });

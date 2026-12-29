@@ -32,11 +32,11 @@ export class AuthService {
     const ok = await argon2.verify(u?.password_hash ?? (await dummyHash), b.password);
     if (!u || !u.is_active || locked || !ok) {
       if (u && !locked && !ok) {
-        const r = await this.db.one(
-          `UPDATE users SET failed_login_count = CASE WHEN failed_login_count + 1 >= $2 THEN 0 ELSE failed_login_count + 1 END,
-             locked_until = CASE WHEN failed_login_count + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE locked_until END
-           WHERE id=$1 RETURNING locked_until > now() AS now_locked`, [u.id, MAX_ATTEMPTS, LOCK_MINUTES]);
-        if (r?.now_locked) await audit(this.db, null, 'ACCOUNT_LOCKED', 'auth', 'user', u.id);
+        // The lock is worked out first: MySQL uses the new count for what follows it.
+        await this.db.many(
+          `UPDATE users SET locked_until = CASE WHEN failed_login_count + 1 >= $2 THEN now() + make_interval(mins => $3::int) ELSE locked_until END,
+             failed_login_count = CASE WHEN failed_login_count + 1 >= $2 THEN 0 ELSE failed_login_count + 1 END WHERE id=$1`, [u.id, MAX_ATTEMPTS, LOCK_MINUTES]);
+        if (await this.db.one('SELECT id FROM users WHERE id=$1 AND locked_until > now()', [u.id])) await audit(this.db, null, 'ACCOUNT_LOCKED', 'auth', 'user', u.id);
       }
       throw new UnauthorizedException(`Incorrect username or password. After ${MAX_ATTEMPTS} failed attempts an account is locked for ${LOCK_MINUTES} minutes.`);
     }
@@ -81,7 +81,7 @@ export class AuthService {
   async reset(b: z.infer<typeof reset>) {
     const password_hash = await hashPassword(b.new_password);
     await this.db.tx(async (q) => {
-      const t = await q.one('UPDATE password_reset_tokens SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() RETURNING user_id', [sha256(b.token)]);
+      const t = await q.one('SELECT user_id FROM password_reset_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() FOR UPDATE', [sha256(b.token)]);
       if (!t) throw new BadRequestException('This reset link is invalid or has expired');
       await q.update('users', t.user_id, { password_hash, must_change_password: false, failed_login_count: 0, locked_until: null });
       await q.many('UPDATE password_reset_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL', [t.user_id]);
@@ -112,7 +112,8 @@ export class AuthController {
   /** Sessions also extend themselves while in use; this lets a client extend one explicitly. */
   @AnyUser() @HttpCode(200) @Post('refresh')
   async refresh(@Me() me: Actor) {
-    return this.db.one('UPDATE sessions SET expires_at=least(absolute_expires_at, now()+make_interval(mins=>$2::int)) WHERE id=$1 RETURNING expires_at', [me.session_id, config.sessionIdleMinutes]);
+    await this.db.many('UPDATE sessions SET expires_at=least(absolute_expires_at, now()+make_interval(mins=>$2::int)) WHERE id=$1', [me.session_id, config.sessionIdleMinutes]);
+    return this.db.one('SELECT expires_at FROM sessions WHERE id=$1', [me.session_id]);
   }
   @AnyUser() @Get('me') me(@Me() me: Actor) { return { user: publicUser(me) }; }
   @AnyUser() @HttpCode(200) @Post('change-password') change(@Me() me: Actor, @Body(v(change)) b: any) { return this.auth.change(me, b); }

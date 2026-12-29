@@ -24,7 +24,7 @@ class AppointmentsController {
   private async guardSlot(q: Q, me: Actor, a: Row, override: boolean): Promise<boolean> {
     if (a.start_time >= a.end_time) throw new BadRequestException('End time must be after the start time');
     if (!a.doctor_id) return false;
-    await q.one('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`appt:${a.doctor_id}:${a.appointment_date}`]);
+    await q.lock(`appt:${a.doctor_id}:${a.appointment_date}`);
     const clash = await q.one(
       `SELECT a.appointment_number, left(a.start_time::text,5) s, left(a.end_time::text,5) e, p.full_name FROM appointments a JOIN patients p ON p.id=a.patient_id
        WHERE a.doctor_id=$1 AND a.appointment_date=$2 AND a.status NOT IN ('CANCELLED','NO_SHOW') AND a.start_time < $4 AND a.end_time > $3 AND a.id IS DISTINCT FROM $5::uuid LIMIT 1`,
@@ -50,11 +50,12 @@ class AppointmentsController {
   }
   @Can('appointments.view') @Get('availability')
   async availability(@Query(v(z.object({ doctor_id: uuid, date }))) query: { doctor_id: string; date: string }) {
-    const slots = await this.db.many(
-      `SELECT to_char(s,'HH24:MI') start_time, to_char(s+make_interval(mins=>b.slot_minutes),'HH24:MI') end_time
-       FROM business_settings b, generate_series($2::date+b.clinic_open, $2::date+b.clinic_close-make_interval(mins=>b.slot_minutes), make_interval(mins=>b.slot_minutes)) s
-       WHERE NOT EXISTS (SELECT 1 FROM appointments a WHERE a.doctor_id=$1 AND a.appointment_date=$2::date AND a.status NOT IN ('CANCELLED','NO_SHOW')
-         AND $2::date+a.start_time < s+make_interval(mins=>b.slot_minutes) AND $2::date+a.end_time > s) ORDER BY s`, [query.doctor_id, query.date]);
+    const b = (await this.db.one('SELECT clinic_open, clinic_close, slot_minutes FROM business_settings WHERE id=1'))!;
+    const busy = await this.db.many("SELECT start_time, end_time FROM appointments WHERE doctor_id=$1 AND appointment_date=$2 AND status NOT IN ('CANCELLED','NO_SHOW')", [query.doctor_id, query.date]);
+    const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)), clock = (n: number) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+    const slots: Row[] = [];
+    for (let at = minutes(b.clinic_open), end = at + b.slot_minutes; end <= minutes(b.clinic_close); at = end, end += b.slot_minutes)
+      if (!busy.some((x) => minutes(x.start_time) < end && minutes(x.end_time) > at)) slots.push({ start_time: clock(at), end_time: clock(end) });
     return { ...query, slots };
   }
   @Can('appointments.view') @Get(':id')

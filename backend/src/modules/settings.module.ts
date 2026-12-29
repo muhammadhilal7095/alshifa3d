@@ -84,7 +84,7 @@ class NotificationsController {
     return list(this.db, query, { select: '*', from: 'notifications', where: ['user_id=$1'], params: [me.id], filters: { is_read: 'is_read' }, sort: {}, defaultSort: 'created_at DESC' });
   }
   @AnyUser() @Patch('read-all') async readAll(@Me() me: Actor) { await this.db.many('UPDATE notifications SET is_read=true WHERE user_id=$1 AND NOT is_read', [me.id]); }
-  @AnyUser() @Patch(':id/read') read(@Me() me: Actor, @Param('id') id: string) { return this.db.one('UPDATE notifications SET is_read=true WHERE id=$1 AND user_id=$2 RETURNING *', [id, me.id]); }
+  @AnyUser() @Patch(':id/read') async read(@Me() me: Actor, @Param('id') id: string) { await this.db.many('UPDATE notifications SET is_read=true WHERE id=$1 AND user_id=$2', [id, me.id]); return this.db.one('SELECT * FROM notifications WHERE id=$1 AND user_id=$2', [id, me.id]); }
 }
 @Module({ controllers: [SettingsController, AuditController, NotificationsController] })
 export class SettingsModule {}

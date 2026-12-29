@@ -57,7 +57,7 @@ class DoctorsController {
   }
   @Can('doctors.manage') @Delete(':id/clinics/:clinicId')
   removeClinic(@Me() me: Actor, @Param('id') id: string, @Param('clinicId') clinicId: string) {
-    return this.db.tx(async (q) => { const old = await q.one('DELETE FROM doctor_clinics WHERE id=$1 AND doctor_id=$2 RETURNING *', [clinicId, id]); if (old) await audit(q, me, 'REMOVE_CLINIC', 'doctors', 'doctor', id, old); });
+    return this.db.tx(async (q) => { const old = await q.one('SELECT * FROM doctor_clinics WHERE id=$1 AND doctor_id=$2 FOR UPDATE', [clinicId, id]); if (!old) return; await q.many('DELETE FROM doctor_clinics WHERE id=$1', [clinicId]); await audit(q, me, 'REMOVE_CLINIC', 'doctors', 'doctor', id, old); });
   }
   @Can('patients.view') @Get(':id/patients')
   patients(@Param('id') id: string, @Query() query: Qs) {

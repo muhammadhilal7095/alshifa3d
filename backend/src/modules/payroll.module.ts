@@ -23,7 +23,7 @@ const plan = { monthly_deduction: z.preprocess((x) => (x === '' ? null : x), pos
 const advance = z.object({ employee_id: uuid, amount: positive, advance_date: optDate, payment_method: method, ...plan });
 const giveBack = z.object({ amount: positive, payment_method: method, recovery_date: optDate });
 /** The first month whose salary is not paid yet, so an advance can still be cut from it. */
-const NEXT = "(SELECT date_trunc('month', max(p.end_date)+1)::date FROM salary_records r JOIN payroll_periods p ON p.id=r.payroll_period_id WHERE r.employee_id=e.id AND r.salary_number IS NOT NULL) next_salary";
+const NEXT = "(SELECT date_trunc('month', max(p.end_date) + interval '1 day')::date FROM salary_records r JOIN payroll_periods p ON p.id=r.payroll_period_id WHERE r.employee_id=e.id AND r.salary_number IS NOT NULL) next_salary";
 const SALARY = `e.*, (SELECT basic_salary FROM salary_structures s WHERE s.employee_id=e.id AND s.effective_from<=CURRENT_DATE AND (s.effective_to IS NULL OR s.effective_to>=CURRENT_DATE)) basic_salary,
   COALESCE((SELECT sum(remaining_amount) FROM salary_advances a WHERE a.employee_id=e.id),0) advance_balance, ${NEXT}`;
 const REC = 's.*, e.full_name, e.employee_code, e.designation, b.adjustments, b.payable, b.paid_amount, b.balance, (SELECT max(payment_date) FROM salary_payments x WHERE x.salary_record_id=s.id) paid_on, EXISTS (SELECT 1 FROM salary_payments x WHERE x.salary_record_id=s.id AND x.created_at > now() - interval \'1 day\') can_undo';
@@ -52,10 +52,10 @@ class PayrollController implements OnApplicationBootstrap {
   onApplicationBootstrap() { return this.openMonth(); }
   /** Makes sure this month has everyone who works here, and any month missed since the last one. */
   private async pickUp(q: Q) {
-    await q.one("SELECT pg_advisory_xact_lock(hashtextextended('payroll-month', 0))");
-    const now = firstOf(today()), last = (await q.one('SELECT (max(end_date)+1)::date d FROM payroll_periods'))!.d;
+    await q.lock('payroll-month');
+    const now = firstOf(today()), last = (await q.one("SELECT (max(end_date) + interval '1 day')::date d FROM payroll_periods"))!.d;
     for (let start = last && last < now && last >= `${Number(now.slice(0, 4)) - 1}${now.slice(4)}` ? firstOf(last) : now; start <= now; start = after(start)) {
-      const end = lastOf(start), found = await q.many("SELECT * FROM payroll_periods WHERE daterange(start_date,end_date,'[]') && daterange($1,$2,'[]')", [start, end]);
+      const end = lastOf(start), found = await q.many('SELECT * FROM payroll_periods WHERE start_date<=$2 AND end_date>=$1', [start, end]);
       if (found.length > 1 || (!found.length && !(await q.one(`SELECT 1 FROM ${WORKING} LIMIT 1`, [end])))) continue;
       await this.fill(q, null, found[0] ?? await this.addPeriod(q, null, { period_name: named(start), start_date: start, end_date: end }));
     }
@@ -97,7 +97,7 @@ class PayrollController implements OnApplicationBootstrap {
       await find(q, 'employees', id, 'Employee', true);
       const cur = await q.one('SELECT * FROM salary_structures WHERE employee_id=$1 AND effective_to IS NULL', [id]);
       if (cur && b.effective_from <= cur.effective_from) throw new UnprocessableEntityException(`The new salary must start after ${cur.effective_from}`);
-      if (cur) await q.many('UPDATE salary_structures SET effective_to=$2::date-1 WHERE id=$1', [cur.id, b.effective_from]);
+      if (cur) await q.many("UPDATE salary_structures SET effective_to=($2::date - interval '1 day')::date WHERE id=$1", [cur.id, b.effective_from]);
       const s = await q.insert('salary_structures', { ...b, employee_id: id });
       await audit(q, me, 'SALARY_REVISION', 'employees', 'employee', id, cur, s);
       for (const r of await q.many('SELECT s.* FROM salary_records s JOIN payroll_periods p ON p.id=s.payroll_period_id WHERE s.employee_id=$1 AND s.salary_number IS NULL AND p.end_date>=$2 FOR UPDATE OF s', [id, b.effective_from])) {
@@ -238,8 +238,8 @@ class PayrollController implements OnApplicationBootstrap {
   @Can('salary.view') @Get('payroll/periods')
   periods(@Query() query: Qs) {
     return list(this.db, query, {
-      select: 'p.*, t.employees, t.payable, t.paid_amount, t.balance', sort: {}, defaultSort: 'p.start_date DESC', filters: { status: 'p.status' }, search: ['p.period_name'],
-      from: 'payroll_periods p LEFT JOIN LATERAL (SELECT count(*) employees, COALESCE(sum(b.payable),0) payable, COALESCE(sum(b.paid_amount),0) paid_amount, COALESCE(sum(b.balance),0) balance FROM salary_records s JOIN v_salary_balances b ON b.salary_record_id=s.id WHERE s.payroll_period_id=p.id) t ON true',
+      select: 'p.*, COALESCE(t.employees,0) employees, COALESCE(t.payable,0) payable, COALESCE(t.paid_amount,0) paid_amount, COALESCE(t.balance,0) balance', sort: {}, defaultSort: 'p.start_date DESC', filters: { status: 'p.status' }, search: ['p.period_name'],
+      from: 'payroll_periods p LEFT JOIN (SELECT s.payroll_period_id, count(*) employees, sum(b.payable) payable, sum(b.paid_amount) paid_amount, sum(b.balance) balance FROM salary_records s JOIN v_salary_balances b ON b.salary_record_id=s.id GROUP BY s.payroll_period_id) t ON t.payroll_period_id=p.id',
     });
   }
   @Can('salary.manage') @Post('payroll/periods')
@@ -247,6 +247,8 @@ class PayrollController implements OnApplicationBootstrap {
     return this.db.tx((q) => this.addPeriod(q, me, b));
   }
   private async addPeriod(q: Q, me: Actor | null, b: Row) {
+    await q.lock('payroll-month');
+    if (await q.one('SELECT id FROM payroll_periods WHERE start_date<=$2 AND end_date>=$1 LIMIT 1', [b.start_date, b.end_date])) throw new ConflictException('A payroll period already covers these dates');
     const pay_date = b.pay_date ?? await this.usualPayDate(q, b.start_date, b.end_date);
     if (pay_date < b.start_date) throw new UnprocessableEntityException('The salary date cannot be before the month starts');
     const p = await q.insert('payroll_periods', { ...b, pay_date, created_by: me?.id });
@@ -268,7 +270,7 @@ class PayrollController implements OnApplicationBootstrap {
     const start = `${month}-01`, end = lastOf(start);
     if (start === firstOf(today()) && await this.db.one(`SELECT 1 FROM ${WORKING} AND NOT EXISTS (SELECT 1 FROM salary_records r JOIN payroll_periods p ON p.id=r.payroll_period_id WHERE r.employee_id=e.id AND p.end_date>=$2) LIMIT 1`, [end, start])) await this.openMonth();
     const [found, n, pay_date] = await Promise.all([
-      this.db.many("SELECT id FROM payroll_periods WHERE daterange(start_date,end_date,'[]') && daterange($1,$2,'[]') ORDER BY start_date DESC", [start, end]),
+      this.db.many('SELECT id FROM payroll_periods WHERE start_date<=$2 AND end_date>=$1 ORDER BY start_date DESC', [start, end]),
       this.db.one(`SELECT count(*) n FROM ${WORKING}`, [end]), this.usualPayDate(this.db, start, end),
     ]);
     return { month, name: named(start), start_date: start, end_date: end, pay_date, employees: n!.n, periods: found.length, period: found[0] ? await this.period(found[0].id) : null };
@@ -364,7 +366,8 @@ class PayrollController implements OnApplicationBootstrap {
     await q.update('salary_records', r.id, { salary_number: await nextNumber(q, 'SALARY') });
   }
   private async refresh(q: Q, id: string) {
-    await q.many("UPDATE salary_records s SET payment_status = CASE WHEN b.balance=0 THEN 'PAID' WHEN b.paid_amount>0 THEN 'PARTIAL' ELSE 'UNPAID' END FROM v_salary_balances b WHERE b.salary_record_id=s.id AND s.id=$1", [id]);
+    const b = (await q.one('SELECT balance, paid_amount FROM v_salary_balances WHERE salary_record_id=$1', [id]))!;
+    await q.many('UPDATE salary_records SET payment_status=$2 WHERE id=$1', [id, !cents(b.balance) ? 'PAID' : cents(b.paid_amount) > 0n ? 'PARTIAL' : 'UNPAID']);
   }
   @Can('salary.approve') @Post('payroll/:recordId/adjustments')
   async adjust(@Me() me: Actor, @Param('recordId') id: string, @Body(v(adjust)) b: any) {
@@ -404,7 +407,9 @@ class PayrollController implements OnApplicationBootstrap {
       if (!p?.fresh) throw new UnprocessableEntityException(p ? 'This payment is more than a day old, so it cannot be undone. Use an adjustment' : 'There is no payment to undo');
       await q.many('DELETE FROM salary_payments WHERE id=$1', [p.id]);
       if (!(await q.one('SELECT 1 FROM salary_payments WHERE salary_record_id=$1 UNION ALL SELECT 1 FROM salary_adjustments WHERE salary_record_id=$1 LIMIT 1', [id]))) {
-        for (const r of await q.many('DELETE FROM salary_advance_recoveries WHERE salary_record_id=$1 RETURNING *', [id])) await q.many("UPDATE salary_advances SET remaining_amount=remaining_amount+$2, status='OPEN' WHERE id=$1", [r.advance_id, r.amount]);
+        const cuts = await q.many('SELECT * FROM salary_advance_recoveries WHERE salary_record_id=$1 FOR UPDATE', [id]);
+        await q.many('DELETE FROM salary_advance_recoveries WHERE salary_record_id=$1', [id]);
+        for (const r of cuts) await q.many("UPDATE salary_advances SET remaining_amount=remaining_amount+$2::numeric(14,2), status='OPEN' WHERE id=$1", [r.advance_id, r.amount]);
         await q.many('UPDATE salary_records SET salary_number=NULL WHERE id=$1', [id]);
       }
       await this.refresh(q, id);

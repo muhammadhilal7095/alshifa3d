@@ -2,7 +2,7 @@
 
 Clinic, dental laboratory, billing, payroll, expenses and reports for a single branch, in PKR.
 
-NestJS API, PostgreSQL and a Next.js web app.
+NestJS API and a Next.js web app. The database is PostgreSQL, or MySQL/MariaDB when `DATABASE_URL` starts with `mysql://`.
 
 ## Run it on your computer
 

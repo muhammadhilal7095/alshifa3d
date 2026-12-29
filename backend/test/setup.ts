@@ -1,3 +1,4 @@
+import mysql from 'mysql2';
 import { Client } from 'pg';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -11,13 +12,20 @@ export type Client_ = Awaited<ReturnType<typeof start>>['admin'];
 
 /** Each test file gets its own database and server, so files can run at the same time. */
 export async function start(suite: string) {
-  const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgres://alshifa:alshifa@127.0.0.1:5433/postgres';
-  const name = `alshifa_test_${suite}`;
-  const c = new Client({ connectionString: adminUrl });
-  await c.connect();
-  await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-  await c.query(`CREATE DATABASE ${name}`);
-  await c.end();
+  const adminUrl = process.env.TEST_ADMIN_URL ?? 'postgres://alshifa:alshifa@127.0.0.1:5433/postgres', isMysql = adminUrl.startsWith('mysql:');
+  // On MySQL every run makes a new database and leaves the old ones alone.
+  const name = `alshifa_test_${suite}${isMysql ? `_${Date.now()}` : ''}`;
+  if (isMysql) {
+    const c = mysql.createConnection({ uri: adminUrl });
+    await new Promise<void>((ok, no) => { c.query(`CREATE DATABASE ${name}`, (e) => (e ? no(e) : ok())); });
+    c.destroy();
+  } else {
+    const c = new Client({ connectionString: adminUrl });
+    await c.connect();
+    await c.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await c.query(`CREATE DATABASE ${name}`);
+    await c.end();
+  }
   const url = new URL(adminUrl); url.pathname = `/${name}`;
   process.env.DATABASE_URL = url.toString();
   const storage = mkdtempSync(path.join(tmpdir(), 'alshifa-test-'));

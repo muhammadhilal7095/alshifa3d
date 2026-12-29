@@ -12,3 +12,5 @@ database/backups/
 .DS_Store
 # The link to the online database holds a password
 neon-link.txt
+# Files with real records
+alshifa-*.sql

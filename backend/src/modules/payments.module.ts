@@ -163,6 +163,8 @@ class PaymentsController {
         await refreshStatus(q, a.invoice_id);
         left -= take;
       }
+      const after = (await q.one('SELECT unallocated_amount FROM v_payment_balances WHERE payment_id=$1', [id]))!;
+      if (cents(after.unallocated_amount) < 0n) throw new UnprocessableEntityException('Refund exceeds the payment');
       await q.update('payments', id, { status: cents(b.amount) === refundable ? 'REFUNDED' : 'PARTIALLY_REFUNDED' });
       await post(q, me, p.doctor_id ? { type: 'DOCTOR', id: p.doctor_id } : { type: 'PATIENT', id: p.patient_id }, { date: refund_date, type: 'REFUND', refType: 'refund', refId: r.id, debit: cents(b.amount), description: `Refund ${r.refund_number} of ${p.payment_number}` });
       await audit(q, me, 'REFUND', 'payments', 'payment', id, bal, r);

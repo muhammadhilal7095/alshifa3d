@@ -22,9 +22,8 @@ export const INVOICE_FROM = `invoices i JOIN patients p ON p.id=i.patient_id LEF
 
 /** The status is always derived from the balance, never set by hand. */
 export async function refreshStatus(q: Q, invoiceId: string) {
-  await q.many(
-    `UPDATE invoices i SET status = CASE WHEN b.balance = 0 THEN 'PAID' WHEN b.balance < i.total_amount THEN 'PARTIAL' ELSE 'ISSUED' END
-     FROM v_invoice_balances b WHERE b.invoice_id=i.id AND i.id=$1 AND i.status NOT IN ('DRAFT','VOID')`, [invoiceId]);
+  const i = await q.one("SELECT i.total_amount, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE i.id=$1 AND i.status NOT IN ('DRAFT','VOID')", [invoiceId]);
+  if (i) await q.many('UPDATE invoices SET status=$2 WHERE id=$1', [invoiceId, !cents(i.balance) ? 'PAID' : cents(i.balance) < cents(i.total_amount) ? 'PARTIAL' : 'ISSUED']);
 }
 
 /** Keeps the teeth as data for the monthly sheet and names them in the printed description. */

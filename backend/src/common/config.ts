@@ -14,10 +14,11 @@ function required(name: string, devDefault: string) {
   return devDefault;
 }
 
-/** Neon's shared "-pooler" address refuses the time zone setting this system needs, so the direct address is used. */
 const direct = (link: string) => {
-  const url = link.trim();
-  if (!/^postgres(ql)?:\/\//.test(url)) throw new Error('DATABASE_URL must be a PostgreSQL link that starts with postgresql://');
+  const url = link.trim().replace(/^mariadb:/, 'mysql:');
+  if (url.startsWith('mysql://')) return url;
+  if (!/^postgres(ql)?:\/\//.test(url)) throw new Error('DATABASE_URL must be a link that starts with mysql:// or postgresql://');
+  // Neon's shared "-pooler" address refuses the time zone setting this system needs, so the direct address is used.
   return url.replace(/-pooler(?=[^/@]*\.neon\.tech)/, '');
 };
 /** People open the site with and without www, so both are accepted. The first one is used in emails. */
@@ -42,3 +43,5 @@ export const config = {
   sessionIdleMinutes: Number(env.SESSION_IDLE_MINUTES ?? 120),
   sessionMaxHours: Number(env.SESSION_MAX_HOURS ?? 12),
 };
+/** MySQL or MariaDB, as web hosts offer. Otherwise PostgreSQL. */
+export const isMysql = config.databaseUrl.startsWith('mysql://');
