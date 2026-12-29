@@ -28,7 +28,7 @@ No other variable is needed. Use a database that holds nothing else.
 2. In Hostinger open phpMyAdmin, choose the database, then **Import**, choose the file and press **Import**.
 3. Open the website and sign in with the same user name and password as on the computer.
 
-The file only adds records to an empty database. If the database is already in use it stops with "Duplicate entry STOP" and changes nothing. From then on enter new work only online: the two databases do not follow each other.
+The file only adds records to an empty database. If the website has already made its first user there, it stops with "Duplicate entry STOP" and changes nothing. Then create a new database in Hostinger, import the file into that one, and only afterwards put its name, user and password in `DATABASE_URL` and deploy. From then on enter new work only online: the two databases do not follow each other.
 
 To begin with nothing instead, add the variable `ADMIN_PASSWORD` (at least 10 characters) and deploy. Sign in as `admin` with it and choose a new password.
 
@@ -38,6 +38,7 @@ To begin with nothing instead, add the variable `ADMIN_PASSWORD` (at least 10 ch
 | --- | --- |
 | "Almost ready" | The database is empty: do step 2, or add `ADMIN_PASSWORD` |
 | "The system could not start", with a reason | Correct the variable it names, then deploy again |
+| "The screens are missing" | The root directory is still `backend`: use the settings in step 1 |
 | An empty 503 page | The program did not run at all: check the root directory and entry file, then the runtime log |
 | "Request origin not allowed" | `APP_ORIGIN` is not the address people open |
 

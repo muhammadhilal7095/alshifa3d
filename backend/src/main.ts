@@ -11,6 +11,10 @@ async function screens(dir: string) {
   return (req: any, res: any, next: (e: unknown) => void) => { show(req, res).catch(next); };
 }
 
+const sheet = (title: string, text: string, then = '') => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>AL SHIFA</title><body style="font:17px/1.6 system-ui;max-width:36rem;margin:18vh auto;padding:0 1.5rem;color:#10262b"><h1 style="font-size:1.6rem">${title}</h1><p>${text}</p>${then && `<p style="color:#50666c">${then}</p>`}`;
+/** When a host was told to build only the API. */
+const noScreens = (_: any, res: any) => { res.status(503).set('Cache-Control', 'no-store').type('html').send(sheet('The database works, the screens are missing', 'In the hosting panel open the build settings and choose: framework Other, root directory ./ , build command npm run build, entry file server.js. Then deploy again.')); };
+
 async function empty() {
   const { Db } = await import('./database/db.js'), db = new Db();
   try { return !(await db.one('SELECT id FROM users LIMIT 1')); } finally { await db.onApplicationShutdown(); }
@@ -26,7 +30,7 @@ async function start() {
     if (password) console.log(process.env.ADMIN_PASSWORD ? 'Admin account created: username admin, with the password from ADMIN_PASSWORD.' : `Admin account created: username admin, password ${password}`);
   }
   const { createApp } = await import('./app.js'), web = config.production ? await screens(config.webDir) : undefined;
-  const app = await createApp(undefined, web);
+  const app = await createApp(undefined, web ?? (config.production ? noScreens : undefined));
   await (typeof config.port === 'string' ? app.listen(config.port) : app.listen(config.port, config.host));
   console.log(`AL SHIFA ${web ? 'website and API are' : 'API is'} running on ${config.port}`);
 }
@@ -47,7 +51,7 @@ start().catch((e) => {
   console.error(e?.message === 'EMPTY' ? advice(e) : e);
   if (process.env.NODE_ENV !== 'production') process.exit(1);
   // The reason is shown for a minute instead of an empty 503 page; then the host starts the program again.
-  const page = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>AL SHIFA</title><body style="font:17px/1.6 system-ui;max-width:36rem;margin:18vh auto;padding:0 1.5rem;color:#10262b"><h1 style="font-size:1.6rem">${e?.message === 'EMPTY' ? 'Almost ready' : 'The system could not start'}</h1><p>${advice(e)}</p>${e?.message === 'EMPTY' ? '' : '<p style="color:#50666c">Correct it under Environment variables, then deploy again.</p>'}`;
+  const page = sheet(e?.message === 'EMPTY' ? 'Almost ready' : 'The system could not start', advice(e), e?.message === 'EMPTY' ? '' : 'Correct it under Environment variables, then deploy again.');
   const port = process.env.PORT || '4000';
   createServer((_, res) => { res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '60' }); res.end(page); }).on('error', () => process.exit(1)).listen(/^\d+$/.test(port) ? Number(port) : port);
   setTimeout(() => process.exit(1), 60_000);
