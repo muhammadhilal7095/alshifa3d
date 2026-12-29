@@ -41,7 +41,7 @@ Tests create and drop only databases named `alshifa_test_*`.
 | --- | --- |
 | `backend/src/modules` | One file per business module |
 | `backend/src/common` | Sign-in, permissions, money, audit, numbering, PDFs, uploads |
-| `database/migrations` | The schema, applied in file-name order |
+| `backend/migrations` | The schema, applied in file-name order |
 | `frontend/app` | Screens |
 | `deploy` | Backup, restore and Nginx files |
 | `documentation` | [Database rules](documentation/DATABASE.md), [API](documentation/API.md), [permissions](documentation/PERMISSIONS.md), [deployment](documentation/DEPLOYMENT.md) |

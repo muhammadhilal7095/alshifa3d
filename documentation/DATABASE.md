@@ -1,6 +1,6 @@
 # Database and accounting rules
 
-The schema is in `database/migrations`. Never edit a migration that has run in production; add a new numbered file.
+The schema is in `backend/migrations`. Never edit a migration that has run in production; add a new numbered file.
 
 ## Who owes what
 

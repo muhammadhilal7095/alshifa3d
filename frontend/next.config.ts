@@ -1,5 +1,6 @@
 import type { NextConfig } from 'next';
-const api = process.env.API_URL ?? 'http://127.0.0.1:4000';
+// Fixed when the pages are built: after changing API_URL, deploy again.
+const api = (process.env.API_URL ?? 'http://127.0.0.1:4000').trim().replace(/\/+$/, '').replace(/\/api\/v1$/, '');
 const config: NextConfig = {
   poweredByHeader: false,
   turbopack: { root: import.meta.dirname },

@@ -1,10 +1,11 @@
 import 'dotenv/config';
+import os from 'node:os';
 import path from 'node:path';
 
 const env = process.env;
 const production = env.NODE_ENV === 'production';
-// dist/src/common -> project root
-const projectRoot = path.resolve(__dirname, '../../../..');
+// dist/src/common -> backend -> project root
+const backendRoot = path.resolve(__dirname, '../../..'), projectRoot = path.resolve(backendRoot, '..');
 
 function required(name: string, devDefault: string) {
   const v = env[name];
@@ -13,16 +14,22 @@ function required(name: string, devDefault: string) {
   return devDefault;
 }
 
+/** Neon's shared "-pooler" address refuses the time zone setting this system needs, so the direct address is used. */
+const direct = (url: string) => url.trim().replace(/-pooler(?=[^/@]*\.neon\.tech)/, '');
+const origins = (list: string) => list.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean).join(',');
+const proxy = env.TRUST_PROXY ?? 'loopback';
+
 export const config = {
   production,
-  port: Number(env.PORT ?? 4000),
-  host: env.HOST ?? '127.0.0.1',
-  databaseUrl: required('DATABASE_URL', 'postgres://alshifa:alshifa@127.0.0.1:5433/alshifa'),
-  appOrigin: required('APP_ORIGIN', 'http://localhost:3000,http://127.0.0.1:3000'),
+  port: /^\d*$/.test(env.PORT ?? '') ? Number(env.PORT || 4000) : env.PORT!, // some hosts give a socket path
+  host: env.HOST ?? (production ? '0.0.0.0' : '127.0.0.1'),
+  databaseUrl: direct(required('DATABASE_URL', 'postgres://alshifa:alshifa@127.0.0.1:5433/alshifa')),
+  appOrigin: origins(required('APP_ORIGIN', 'http://localhost:3000,http://127.0.0.1:3000')),
   cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : production,
-  trustProxy: env.TRUST_PROXY ?? 'loopback',
-  storageDir: path.resolve(projectRoot, env.STORAGE_DIR ?? 'storage'),
-  migrationsDir: env.MIGRATIONS_DIR ?? path.join(projectRoot, 'database/migrations'),
+  trustProxy: /^\d+$/.test(proxy) ? Number(proxy) : proxy,
+  // Outside the program folder in production, so a new deployment does not delete uploaded files.
+  storageDir: path.resolve(projectRoot, env.STORAGE_DIR ?? (production ? path.join(os.homedir(), 'alshifa-files') : 'storage')),
+  migrationsDir: env.MIGRATIONS_DIR ?? path.join(backendRoot, 'migrations'),
   smtpUrl: env.SMTP_URL,
   mailFrom: env.MAIL_FROM,
   sessionIdleMinutes: Number(env.SESSION_IDLE_MINUTES ?? 120),

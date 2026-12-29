@@ -13,8 +13,8 @@ COPY --from=build /app/backend/node_modules ./node_modules
 COPY --from=build /app/backend/dist/src ./dist/src
 COPY backend/package.json ./
 COPY backend/assets ./assets
-COPY database/migrations /app/database/migrations
+COPY backend/migrations ./migrations
 RUN mkdir -p /data/files && chown -R node:node /data
 USER node
 EXPOSE 4000
-CMD ["sh", "-c", "node dist/src/database/migrate.js && node dist/src/database/seed.js && exec node --enable-source-maps dist/src/main.js"]
+CMD ["sh", "-c", "exec node --enable-source-maps dist/src/main.js"]
