@@ -30,7 +30,7 @@ class ExpensesController {
   /** Void (deleted) expenses are listed only when ?status= asks for them. */
   @Can('expenses.view') @Get('expenses')
   all(@Query() query: Qs, max?: number) {
-    return list(this.db, query, { select: SELECT, from: FROM, where: query.status ? [] : ["x.status<>'VOID'"], search: ['x.expense_number', 'x.description', 'c.name', 've.vendor_name'], filters: { status: 'x.status', category_id: 'x.category_id', department: 'x.department', vendor_id: 'x.vendor_id', payment_method: 'x.payment_method' }, date: 'x.expense_date', sort: { expense_date: 'x.expense_date', amount: 'x.amount' }, defaultSort: 'x.expense_date DESC, x.created_at DESC' }, max);
+    return list(this.db, query, { select: SELECT, from: FROM, where: query.status ? [] : ["x.status<>'VOID'"], lean: 'expenses x', search: ['x.expense_number', 'x.description', ['x.category_id', 'expense_categories', ['name']], ['x.vendor_id', 'vendors', ['vendor_name']]], filters: { status: 'x.status', category_id: 'x.category_id', department: 'x.department', vendor_id: 'x.vendor_id', payment_method: 'x.payment_method' }, date: 'x.expense_date', sort: { expense_date: 'x.expense_date', amount: 'x.amount' }, defaultSort: 'x.expense_date DESC, x.created_at DESC' }, max);
   }
   /** Prints the expenses the list filters show. */
   @Can('expenses.view') @Get('expenses/print')

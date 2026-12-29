@@ -62,7 +62,7 @@ function migrateMysql(log: (s: string) => void) {
     const done = new Set((await send(c, 'SELECT name FROM schema_migrations')).map((r: any) => r.name));
     for (const [f, xs] of all) {
       if (done.has(f)) continue;
-      for (const s of xs) await send(c, s).catch((e) => { throw new Error(`Migration ${f} failed: ${e.message}`); });
+      for (const s of xs) await send(c, s).catch((e) => { if (e.errno === 1061) return; /* this index is there already */ throw new Error(`Migration ${f} failed: ${e.message}`); });
       await send(c, 'INSERT INTO schema_migrations(name) VALUES (?)', [f]);
       log(`Applied ${f}`);
     }

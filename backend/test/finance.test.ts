@@ -138,6 +138,15 @@ test('opening balance carries forward from the previous period', async () => {
   assert.equal(l.opening_balance, '3000.00'); assert.equal(l.closing_balance, '6000.00'); assert.equal(l.entries.length, 1);
 });
 
+test('the quick balances equal the full count, and only open invoices are owed', async () => {
+  const { allocatedOf, balanceOf, creditedOn, isOpen, openBalance, paidOn, refundedOf, unallocatedOf } = await import('../src/common/balances.js');
+  const inv = await s.db.many(`SELECT i.status, b.paid_amount a1, ${paidOn()} a2, b.credited_amount b1, ${creditedOn()} b2, b.balance c1, ${balanceOf()} c2, CASE WHEN ${isOpen()} THEN ${openBalance()} ELSE 0 END c3 FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id`);
+  assert.ok(inv.length > 5); for (const x of inv) { assert.equal(x.a1, x.a2); assert.equal(x.b1, x.b2); assert.equal(x.c1, x.c2); assert.equal(Number(x.c1), Number(x.c3)); assert.equal(Number(x.c1) > 0, ['ISSUED', 'PARTIAL'].includes(x.status)); }
+  const pay = await s.db.many(`SELECT b.allocated_amount a1, ${allocatedOf()} a2, b.refunded_amount b1, ${refundedOf()} b2, b.unallocated_amount c1, ${unallocatedOf()} c2 FROM payments p JOIN v_payment_balances b ON b.payment_id=p.id`);
+  assert.ok(pay.length > 3); for (const x of pay) { assert.equal(x.a1, x.a2); assert.equal(x.b1, x.b2); assert.equal(x.c1, x.c2); }
+  const held = (await s.db.one('SELECT COALESCE(sum(unallocated_amount),0) n FROM v_payment_balances'))!.n; assert.equal(Number((await s.admin.get('/reports/dashboard')).financial.advances_held), Number(held));
+  const top = await s.admin.get('/invoices/outstanding?sortBy=balance&sortOrder=desc'); assert.ok(top.every((x: any, i: number) => !i || Number(top[i - 1].balance) >= Number(x.balance)));
+});
 test('every ledger agrees with its invoices and unapplied advances', async () => {
   const bad = await s.db.many(`
     SELECT x.id FROM (SELECT id,'DOCTOR' t FROM doctors UNION ALL SELECT id,'PATIENT' FROM patients) x

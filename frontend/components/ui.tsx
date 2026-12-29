@@ -69,6 +69,13 @@ export function Details({ items }: { items: [string, ReactNode][] }) {
 export function Tabs({ tabs, value, onChange }: { tabs: [string, string][]; value: string; onChange: (v: string) => void }) {
   return <div className="mb-4 flex gap-1 overflow-x-auto border-b border-line" role="tablist">{tabs.map(([k, t]) => <button key={k} role="tab" aria-selected={value === k} onClick={() => onChange(k)} className={`-mb-px whitespace-nowrap border-b-2 px-3.5 py-2 font-semibold ${value === k ? 'border-brand text-brand' : 'border-transparent text-muted hover:text-ink'}`}>{t}</button>)}</div>;
 }
+/** Draws a long list in parts, so the page stays quick. `newest` keeps the end of the list in view instead of its start. */
+export function useParts<T>(rows: T[] | undefined, newest = false, first = 200) {
+  const [shown, setShown] = useState(first), all = rows ?? [], left = Math.max(0, all.length - shown);
+  useEffect(() => setShown(first), [rows, first]);
+  const more = left > 0 ? <div className="flex flex-wrap items-center justify-center gap-3 p-3 text-[13px] text-muted">{left.toLocaleString('en')} more. The print has all of them.<Button small variant="outline" onClick={() => setShown(shown + 500)}>{newest ? 'Show earlier' : 'Show more'}</Button></div> : null;
+  return { part: left ? (newest ? all.slice(-shown) : all.slice(0, shown)) : all, more };
+}
 export function Table({ head, children }: { head: (string | [string, 'right'])[]; children: ReactNode }) {
   return <div className="overflow-x-auto rounded-b-[11px]"><table className="book w-full text-left"><thead><tr className="border-b border-line text-[13px]">{head.map((h, i) => <th key={i} scope="col" className={`whitespace-nowrap px-4 py-2 font-semibold ${Array.isArray(h) ? 'text-right' : ''}`}>{Array.isArray(h) ? h[0] : h}</th>)}</tr></thead><tbody className="[&>tr:last-child]:border-0 [&>tr]:border-b [&>tr]:border-line [&_td]:px-4 [&_td]:py-2.5">{children}</tbody></table></div>;
 }

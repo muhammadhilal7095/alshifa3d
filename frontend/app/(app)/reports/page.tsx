@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Download, Printer, Users } from 'lucide-reac
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { Picker } from '@/components/form';
-import { Badge, Button, Empty, LinkButton, Loading, Note, PageHeader } from '@/components/ui';
+import { Badge, Button, Empty, LinkButton, Loading, Note, PageHeader, useParts } from '@/components/ui';
 import { fileUrl, qs, Row, useGet } from '@/lib/api';
 import { addDays, fdate, label, pkr, today } from '@/lib/format';
 import { useMe } from '@/lib/me';
@@ -17,12 +17,13 @@ const num = (c: Row) => c.type === 'money' || c.type === 'number';
 const cell = (c: Row, v: any) => (v === null || v === undefined || v === '' ? '-' : c.type === 'money' ? pkr(v) : c.type === 'date' ? fdate(v) : CODED.includes(c.key) ? (c.key === 'status' ? <Badge value={v} /> : label(v)) : v);
 
 function Table({ d }: { d: Row }) {
+  const { part, more } = useParts<Row>(d.rows);
   if (!d.rows.length) return <Empty>No records for this selection.</Empty>;
   return <div className="mt-2 overflow-x-auto"><table className="book w-full border-t border-line">
     <thead><tr className="border-b border-line text-[13px]">{d.columns.map((c: Row) => <th key={c.key} scope="col" className={`whitespace-nowrap px-4 py-2 font-semibold ${num(c) ? 'text-right' : 'text-left'}`}>{c.label}</th>)}</tr></thead>
-    <tbody>{d.rows.map((x: Row, i: number) => <tr key={i} className={`border-b border-line ${x.strong ? 'font-semibold' : ''}`}>{d.columns.map((c: Row) => <td key={c.key} className={`whitespace-pre-line px-4 py-2.5 align-top ${num(c) ? 'num !whitespace-nowrap text-right' : c.type === 'date' ? '!whitespace-nowrap' : ''}`}>{cell(c, x[c.key])}</td>)}</tr>)}</tbody>
+    <tbody>{part.map((x: Row, i: number) => <tr key={i} className={`border-b border-line ${x.strong ? 'font-semibold' : ''}`}>{d.columns.map((c: Row) => <td key={c.key} className={`whitespace-pre-line px-4 py-2.5 align-top ${num(c) ? 'num !whitespace-nowrap text-right' : c.type === 'date' ? '!whitespace-nowrap' : ''}`}>{cell(c, x[c.key])}</td>)}</tr>)}</tbody>
     {d.totals && <tfoot><tr className="bg-brand-soft font-semibold">{d.columns.map((c: Row, i: number) => <td key={c.key} className={`px-4 py-3 ${num(c) ? 'num whitespace-nowrap text-right' : ''}`}>{d.totals[c.key] !== undefined ? cell(c, d.totals[c.key]) : i === 0 ? 'Total' : ''}</td>)}</tr></tfoot>}
-  </table></div>;
+  </table>{more}</div>;
 }
 
 export default function Reports() {

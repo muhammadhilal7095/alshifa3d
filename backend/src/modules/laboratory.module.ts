@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Headers, Module, Param, Patch, Post, Query, StreamableFile, UnprocessableEntityException, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { balanceOf, paidOn } from '../common/balances';
 import { Actor, Can, Me } from '../common/auth';
 import { attach, dropFiles, sendFile, UPLOAD } from '../common/files';
 import { list, printable, Query as Qs, today, usedFilters } from '../common/list';
@@ -57,7 +58,7 @@ class CasesController {
   @Can('cases.view') @Get()
   all(@Query() query: Qs, max?: number) {
     return list(this.db, query, {
-      select: SELECT, from: FROM, search: ['c.case_number', 'p.full_name', 'd.full_name', 'd.clinic_name'], filters: { status: 'c.status', doctor_id: 'c.doctor_id', patient_id: 'c.patient_id', priority: 'c.priority' }, date: 'c.received_date',
+      select: SELECT, from: FROM, lean: 'cases c', search: ['c.case_number', ['c.patient_id', 'patients', ['full_name']], ['c.doctor_id', 'doctors', ['full_name', 'clinic_name']]], filters: { status: 'c.status', doctor_id: 'c.doctor_id', patient_id: 'c.patient_id', priority: 'c.priority' }, date: 'c.received_date',
       sort: { received_date: 'c.received_date', expected_delivery_date: 'c.expected_delivery_date', case_number: 'c.case_number' }, defaultSort: 'c.received_date DESC, c.case_number DESC',
     }, max);
   }
@@ -82,7 +83,7 @@ class CasesController {
       this.db.one(`SELECT ${SELECT} FROM ${FROM} WHERE c.id=$1`, [id]),
       this.db.many('SELECT ci.*, s.service_name FROM case_items ci LEFT JOIN services s ON s.id=ci.service_id WHERE case_id=$1 ORDER BY position, particulars', [id]),
       this.db.many('SELECT id,file_name,mime_type,file_size,created_at FROM case_attachments WHERE case_id=$1 ORDER BY created_at', [id]),
-      this.db.many("SELECT i.id, i.invoice_number, i.total_amount, b.paid_amount, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE i.case_id=$1 AND i.issued_at IS NOT NULL AND i.status<>'VOID' ORDER BY i.invoice_number", [id]),
+      this.db.many(`SELECT i.id, i.invoice_number, i.total_amount, ${paidOn()} paid_amount, ${balanceOf()} balance FROM invoices i WHERE i.case_id=$1 AND i.issued_at IS NOT NULL AND i.status<>'VOID' ORDER BY i.invoice_number`, [id]),
     ]);
     const add = (k: string) => money(bills.reduce((n, i) => n + cents(i[k]), 0n));
     const bill = bills.length ? { id: bills[0].id, numbers: bills.map((i) => i.invoice_number).join(', '), total: add('total_amount'), received: add('paid_amount'), balance: add('balance') } : null;

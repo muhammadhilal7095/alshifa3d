@@ -1,0 +1,25 @@
+-- Keeps lists, reports and the dashboard fast after years of records.
+CREATE INDEX idx_invoices_date_made ON invoices (invoice_date, created_at, status);
+CREATE INDEX idx_invoices_open ON invoices (status, invoice_date);
+CREATE INDEX idx_invoices_issued ON invoices (issued_at);
+CREATE INDEX idx_invoices_doctor_date ON invoices (doctor_id, invoice_date);
+CREATE INDEX idx_cases_date_number ON cases (received_date, case_number);
+CREATE INDEX idx_cases_made ON cases (created_at);
+CREATE INDEX idx_cases_doctor_date ON cases (doctor_id, received_date);
+CREATE INDEX idx_cases_due ON cases (expected_delivery_date);
+CREATE INDEX idx_payments_date_made ON payments (payment_date, created_at);
+CREATE INDEX idx_payments_made ON payments (created_at);
+CREATE INDEX idx_patients_made ON patients (created_at);
+CREATE INDEX idx_patients_registered ON patients (registration_date);
+CREATE INDEX idx_expenses_date_made ON expenses (expense_date, created_at, status);
+CREATE INDEX idx_expenses_made ON expenses (created_at);
+CREATE INDEX idx_treatments_date_made ON treatments (treatment_date, created_at);
+CREATE INDEX idx_refunds_date ON refunds (refund_date);
+CREATE INDEX idx_credit_notes_date ON credit_notes (credit_date);
+CREATE INDEX idx_salary_payments_date ON salary_payments (payment_date);
+CREATE INDEX idx_salary_advances_date ON salary_advances (advance_date);
+CREATE INDEX idx_activity_logs_module ON activity_logs (module, created_at);
+CREATE INDEX idx_document_history_made ON document_history (created_at);
+CREATE INDEX idx_ledger_entries_doctor_sums ON ledger_entries (doctor_id, transaction_date, transaction_type, debit, credit);
+CREATE INDEX idx_ledger_entries_patient_sums ON ledger_entries (patient_id, transaction_date, transaction_type, debit, credit);
+CREATE INDEX idx_ledger_entries_date ON ledger_entries (transaction_date);

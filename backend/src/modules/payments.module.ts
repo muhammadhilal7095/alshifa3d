@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Headers, HttpCode, Module, Param, Post, Query, UnprocessableEntityException } from '@nestjs/common';
+import { allocatedOf, balanceOf, isOpen, refundedOf, unallocatedOf } from '../common/balances';
 import { Actor, Can, Me } from '../common/auth';
 import { list, monthRange, printable, Query as Qs, range, today, usedFilters } from '../common/list';
 import { cents, inWords, minBig, money, pkr, words } from '../common/money';
@@ -16,8 +17,8 @@ const create = z.object({
   doctor_id: optUuid, patient_id: optUuid, allocations: allocations.default([]), auto_allocate: z.boolean().default(false),
 });
 const refund = z.object({ amount: positive, refund_method: method, reason: name(500), refund_date: optDate });
-const SELECT = `p.*, COALESCE(d.full_name, pt.full_name) payer_name, COALESCE(d.doctor_code, pt.patient_code) payer_code, CASE WHEN p.doctor_id IS NULL THEN 'PATIENT' ELSE 'DOCTOR' END payer_type, u.full_name received_by_name, b.allocated_amount, b.refunded_amount, b.unallocated_amount`;
-const FROM = 'payments p LEFT JOIN doctors d ON d.id=p.doctor_id LEFT JOIN patients pt ON pt.id=p.patient_id LEFT JOIN users u ON u.id=p.received_by JOIN v_payment_balances b ON b.payment_id=p.id';
+const SELECT = `p.*, COALESCE(d.full_name, pt.full_name) payer_name, COALESCE(d.doctor_code, pt.patient_code) payer_code, CASE WHEN p.doctor_id IS NULL THEN 'PATIENT' ELSE 'DOCTOR' END payer_type, u.full_name received_by_name, ${allocatedOf()} allocated_amount, ${refundedOf()} refunded_amount, ${unallocatedOf()} unallocated_amount`;
+const FROM = 'payments p LEFT JOIN doctors d ON d.id=p.doctor_id LEFT JOIN patients pt ON pt.id=p.patient_id LEFT JOIN users u ON u.id=p.received_by';
 
 type Allocs = { invoice_id: string; amount: string }[];
 async function allocate(q: Q, me: Actor, paymentId: string, allocs: Allocs) {
@@ -38,7 +39,7 @@ export async function takePayment(q: Q, me: Actor, party: Party, fields: Row, al
 export async function oldestFirst(q: Q, party: Party, amount: bigint, first?: string) {
   const w = party.type === 'DOCTOR' ? "invoice_type='LAB' AND doctor_id=$1" : "invoice_type='CLINIC' AND patient_id=$1";
   await q.many(`SELECT id FROM invoices WHERE ${w} AND status IN ('ISSUED','PARTIAL') ORDER BY id FOR UPDATE`, [party.id]);
-  const open = await q.many(`SELECT i.id, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE ${w} AND b.balance > 0 ORDER BY invoice_date, invoice_number`, [party.id]);
+  const open = await q.many(`SELECT i.id, ${balanceOf()} balance FROM invoices i WHERE ${w} AND ${isOpen()} ORDER BY invoice_date, invoice_number`, [party.id]);
   const out: { invoice_id: string; amount: string }[] = [];
   if (first) open.sort((x, y) => Number(y.id === first) - Number(x.id === first));
   for (const i of open) { if (amount <= 0n) break; const a = minBig(amount, cents(i.balance)); out.push({ invoice_id: i.id, amount: money(a) }); amount -= a; }
@@ -53,7 +54,7 @@ class PaymentsController {
   private async lockInvoices(q: Q, allocs: { invoice_id: string; amount: string }[]): Promise<Row[]> {
     const ids = allocs.map((a) => a.invoice_id);
     await q.many('SELECT id FROM invoices WHERE id = ANY($1) ORDER BY id FOR UPDATE', [ids]);
-    const rows = await q.many('SELECT i.*, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE i.id = ANY($1)', [ids]);
+    const rows = await q.many(`SELECT i.*, ${balanceOf()} balance FROM invoices i WHERE i.id = ANY($1)`, [ids]);
     for (const a of allocs) {
       const i = rows.find((r) => r.id === a.invoice_id);
       if (!i) throw new UnprocessableEntityException('Invoice not found');
@@ -72,7 +73,7 @@ class PaymentsController {
   }
   @Can('payments.view') @Get()
   all(@Query() query: Qs, max?: number) {
-    return list(this.db, query, { select: SELECT, from: FROM, search: ['p.payment_number', 'd.full_name', 'pt.full_name', 'p.reference_number'], filters: { payment_method: 'p.payment_method', status: 'p.status', doctor_id: 'p.doctor_id', patient_id: 'p.patient_id' }, date: 'p.payment_date', sort: { payment_date: 'p.payment_date', amount: 'p.amount' }, defaultSort: 'p.payment_date DESC, p.created_at DESC' }, max);
+    return list(this.db, query, { select: SELECT, from: FROM, lean: 'payments p', search: ['p.payment_number', ['p.doctor_id', 'doctors', ['full_name']], ['p.patient_id', 'patients', ['full_name']], 'p.reference_number'], filters: { payment_method: 'p.payment_method', status: 'p.status', doctor_id: 'p.doctor_id', patient_id: 'p.patient_id' }, date: 'p.payment_date', sort: { payment_date: 'p.payment_date', amount: 'p.amount' }, defaultSort: 'p.payment_date DESC, p.created_at DESC' }, max);
   }
   /** Prints the payments the list filters show. */
   @Can('payments.view') @Get('print')
@@ -100,7 +101,7 @@ class PaymentsController {
     await find(this.db, 'payments', id, 'Payment');
     const [p, allocs, refunds] = await Promise.all([
       this.db.one(`SELECT ${SELECT} FROM ${FROM} WHERE p.id=$1`, [id]),
-      this.db.many('SELECT a.*, i.invoice_number, i.invoice_date, i.total_amount, b.balance invoice_balance FROM v_allocations a JOIN invoices i ON i.id=a.invoice_id JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE a.payment_id=$1 ORDER BY a.created_at', [id]),
+      this.db.many(`SELECT a.*, i.invoice_number, i.invoice_date, i.total_amount, ${balanceOf()} invoice_balance FROM v_allocations a JOIN invoices i ON i.id=a.invoice_id WHERE a.payment_id=$1 ORDER BY a.created_at`, [id]),
       this.db.many('SELECT r.*, u.full_name processed_by_name FROM refunds r LEFT JOIN users u ON u.id=r.processed_by WHERE payment_id=$1 ORDER BY r.created_at', [id]),
     ]);
     return { ...p, allocations: allocs, refunds };
@@ -133,7 +134,7 @@ class PaymentsController {
   async allocateMore(@Me() me: Actor, @Param('id') id: string, @Body(v(z.object({ allocations: allocations.min(1) }))) b: any) {
     await this.db.tx(async (q) => {
       const p = await find(q, 'payments', id, 'Payment', true);
-      const { unallocated_amount } = (await q.one('SELECT * FROM v_payment_balances WHERE payment_id=$1', [id]))!;
+      const { unallocated_amount } = (await q.one(`SELECT ${allocatedOf()} allocated_amount, ${refundedOf()} refunded_amount, ${unallocatedOf()} unallocated_amount FROM payments p WHERE p.id=$1`, [id]))!;
       const invoices = await this.lockInvoices(q, b.allocations);
       this.assertSameParty(invoices, p.doctor_id ? { type: 'DOCTOR', id: p.doctor_id } : { type: 'PATIENT', id: p.patient_id });
       if (b.allocations.reduce((s: bigint, a: any) => s + cents(a.amount), 0n) > cents(unallocated_amount)) throw new UnprocessableEntityException(`Only ${pkr(unallocated_amount)} of this payment is unallocated`);
@@ -151,7 +152,7 @@ class PaymentsController {
       const refund_date = b.refund_date ?? today();
       if (refund_date > today() || refund_date < p.payment_date) throw new UnprocessableEntityException('The refund date must be between the payment date and today');
       await checkMethod(q, b.refund_method);
-      const bal = (await q.one('SELECT * FROM v_payment_balances WHERE payment_id=$1', [id]))!;
+      const bal = (await q.one(`SELECT ${allocatedOf()} allocated_amount, ${refundedOf()} refunded_amount, ${unallocatedOf()} unallocated_amount FROM payments p WHERE p.id=$1`, [id]))!;
       const refundable = cents(p.amount) - cents(bal.refunded_amount);
       if (cents(b.amount) > refundable) throw new UnprocessableEntityException(`Only ${pkr(money(refundable))} of this payment can be refunded`);
       await q.many('SELECT id FROM invoices WHERE id IN (SELECT invoice_id FROM payment_allocations WHERE payment_id=$1) ORDER BY id FOR UPDATE', [id]);
@@ -164,7 +165,7 @@ class PaymentsController {
         await refreshStatus(q, a.invoice_id);
         left -= take;
       }
-      const after = (await q.one('SELECT unallocated_amount FROM v_payment_balances WHERE payment_id=$1', [id]))!;
+      const after = (await q.one(`SELECT ${unallocatedOf()} unallocated_amount FROM payments p WHERE p.id=$1`, [id]))!;
       if (cents(after.unallocated_amount) < 0n) throw new UnprocessableEntityException('Refund exceeds the payment');
       await q.update('payments', id, { status: cents(b.amount) === refundable ? 'REFUNDED' : 'PARTIALLY_REFUNDED' });
       await post(q, me, p.doctor_id ? { type: 'DOCTOR', id: p.doctor_id } : { type: 'PATIENT', id: p.patient_id }, { date: refund_date, type: 'REFUND', refType: 'refund', refId: r.id, debit: cents(b.amount), description: `Refund ${r.refund_number} of ${p.payment_number}` });

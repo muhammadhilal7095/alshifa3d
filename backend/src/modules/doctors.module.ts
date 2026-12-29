@@ -65,7 +65,7 @@ class DoctorsController {
   }
   @Can('cases.view') @Get(':id/cases')
   cases(@Param('id') id: string, @Query() query: Qs) {
-    return list(this.db, query, { select: 'c.*, p.full_name patient_name', from: 'cases c JOIN patients p ON p.id=c.patient_id', where: ['c.doctor_id=$1'], params: [id], filters: { status: 'c.status' }, date: 'c.received_date', sort: {}, defaultSort: 'c.received_date DESC, c.case_number DESC' });
+    return list(this.db, query, { select: 'c.*, p.full_name patient_name', from: 'cases c JOIN patients p ON p.id=c.patient_id', lean: 'cases c', where: ['c.doctor_id=$1'], params: [id], filters: { status: 'c.status' }, date: 'c.received_date', sort: {}, defaultSort: 'c.received_date DESC, c.case_number DESC' });
   }
   @Can('ledgers.view') @Get(':id/ledger') ledgerOf(@Param('id') id: string, @Query() query: Qs) { return this.ledger.get('DOCTOR', id, query); }
   @Can('ledgers.view') @Get(':id/statement') statement(@Me() me: Actor, @Param('id') id: string, @Query() query: Qs) { return this.ledger.statement(me, 'DOCTOR', id, query); }

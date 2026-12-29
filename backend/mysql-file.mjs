@@ -11,7 +11,7 @@ const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).for
 const file = path.resolve(process.argv[2] ?? path.join(os.homedir(), 'Downloads', `alshifa-mysql-${today}.sql`));
 const stop = (why) => { console.error(why); process.exit(1); };
 if (existsSync(file)) stop(`There is already a file ${file}. Move it or give another name.`);
-const schema = sqlFiles(path.join(dir, 'mysql')).map((f) => readFileSync(path.join(dir, 'mysql', f), 'utf8')).join('\n');
+const parts = sqlFiles(path.join(dir, 'mysql')).map((f) => readFileSync(path.join(dir, 'mysql', f), 'utf8')), schema = parts.join('\n');
 const tables = [...schema.matchAll(/^CREATE TABLE IF NOT EXISTS (\w+) \(/gm)].map((m) => m[1]); // parents come before children
 const SKIP = ['sessions', 'password_reset_tokens', 'idempotency_keys']; // only useful for minutes
 const text = (v) => `'${v.replace(/[\\']/g, (c) => c + c).replace(/\0/g, '').replace(/\r/g, '\\r').replace(/\n/g, '\\n')}'`;
@@ -24,9 +24,9 @@ try {
   const columns = (await db.query("SELECT table_name t, column_name c, data_type d FROM information_schema.columns WHERE table_schema='public' ORDER BY ordinal_position")).rows;
   const out = [`-- AL SHIFA, everything saved up to ${today}. For an empty MySQL or MariaDB database. PRIVATE: it holds patients' details.`,
     "SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;", "SET time_zone='+05:00', sql_mode='STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION,PIPES_AS_CONCAT';",
-    'CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(190) PRIMARY KEY, applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;', schema,
+    'CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(190) PRIMARY KEY, applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;', parts[0],
     '-- Stops with "Duplicate entry STOP" when the database is already in use, so nothing in it can be mixed up.',
-    "INSERT INTO schema_migrations(name) SELECT 'STOP - this database already has records, nothing was changed' FROM (SELECT 1 x UNION ALL SELECT 2) two WHERE EXISTS (SELECT 1 FROM users);",
+    "INSERT INTO schema_migrations(name) SELECT 'STOP - this database already has records, nothing was changed' FROM (SELECT 1 x UNION ALL SELECT 2) two WHERE EXISTS (SELECT 1 FROM users);", ...parts.slice(1),
     'START TRANSACTION;'];
   const count = {};
   for (const t of tables) {

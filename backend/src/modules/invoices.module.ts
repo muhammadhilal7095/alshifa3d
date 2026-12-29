@@ -1,4 +1,5 @@
 import { Body, ConflictException, Controller, Get, HttpCode, Module, Param, Patch, Post, Query, UnprocessableEntityException } from '@nestjs/common';
+import { balanceOf, creditedOn, isOpen, paidOn } from '../common/balances';
 import { Actor, Can, Me } from '../common/auth';
 import { list, printable, Query as Qs, today } from '../common/list';
 import { cents, inWords, money, pkr } from '../common/money';
@@ -17,12 +18,12 @@ const create = z.object({
 });
 const update = z.object({ patient_id: uuid, doctor_id: optUuid, invoice_date: optDate.transform((d) => d ?? undefined), items: z.array(item).min(1).max(100), discount_amount: optAmount, notes: text() }).partial();
 
-export const INVOICE_SELECT = `i.*, p.full_name patient_name, p.patient_code, p.phone patient_phone, d.full_name doctor_name, d.clinic_name, d.doctor_code, c.case_number, b.paid_amount, b.credited_amount, b.balance`;
-export const INVOICE_FROM = `invoices i JOIN patients p ON p.id=i.patient_id LEFT JOIN doctors d ON d.id=i.doctor_id LEFT JOIN cases c ON c.id=i.case_id JOIN v_invoice_balances b ON b.invoice_id=i.id`;
+export const INVOICE_SELECT = `i.*, p.full_name patient_name, p.patient_code, p.phone patient_phone, d.full_name doctor_name, d.clinic_name, d.doctor_code, c.case_number, ${paidOn()} paid_amount, ${creditedOn()} credited_amount, ${balanceOf()} balance`;
+export const INVOICE_FROM = `invoices i JOIN patients p ON p.id=i.patient_id LEFT JOIN doctors d ON d.id=i.doctor_id LEFT JOIN cases c ON c.id=i.case_id`;
 
 /** The status is always derived from the balance, never set by hand. */
 export async function refreshStatus(q: Q, invoiceId: string) {
-  const i = await q.one("SELECT i.total_amount, b.balance FROM invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id WHERE i.id=$1 AND i.status NOT IN ('DRAFT','VOID')", [invoiceId]);
+  const i = await q.one(`SELECT i.total_amount, ${balanceOf()} balance FROM invoices i WHERE i.id=$1 AND i.status NOT IN ('DRAFT','VOID')`, [invoiceId]);
   if (i) await q.many('UPDATE invoices SET status=$2 WHERE id=$1', [invoiceId, !cents(i.balance) ? 'PAID' : cents(i.balance) < cents(i.total_amount) ? 'PARTIAL' : 'ISSUED']);
 }
 
@@ -90,17 +91,17 @@ class InvoicesController {
   @Can('invoices.view') @Get()
   all(@Query() query: Qs, max?: number) {
     return list(this.db, query, {
-      select: INVOICE_SELECT, from: INVOICE_FROM, where: query.status ? [] : ["i.status<>'VOID'"], search: ['i.invoice_number', 'p.full_name', 'p.patient_code', 'd.full_name', 'c.case_number'],
+      select: INVOICE_SELECT, from: INVOICE_FROM, lean: 'invoices i', where: query.status ? [] : ["i.status<>'VOID'"], search: ['i.invoice_number', ['i.patient_id', 'patients', ['full_name', 'patient_code']], ['i.doctor_id', 'doctors', ['full_name']], ['i.case_id', 'cases', ['case_number']]],
       filters: { status: 'i.status', invoice_type: 'i.invoice_type', patient_id: 'i.patient_id', doctor_id: 'i.doctor_id', case_id: 'i.case_id', treatment_id: 'i.treatment_id' }, date: 'i.invoice_date',
-      sort: { invoice_date: 'i.invoice_date', total_amount: 'i.total_amount', balance: 'b.balance', invoice_number: 'i.invoice_number' }, defaultSort: 'i.invoice_date DESC, i.created_at DESC',
+      sort: { invoice_date: 'i.invoice_date', total_amount: 'i.total_amount', invoice_number: 'i.invoice_number' }, defaultSort: 'i.invoice_date DESC, i.created_at DESC',
     }, max);
   }
   @Can('invoices.view') @Get('outstanding')
   outstanding(@Query() query: Qs, max?: number) {
     // ?payer_type=DOCTOR&payer_id= lists what one payer owes, oldest first.
-    const where = ['b.balance > 0'], params: unknown[] = [];
+    const where = [isOpen()], params: unknown[] = [];
     if (query.payer_id) { params.push(query.payer_id); where.push(query.payer_type === 'DOCTOR' ? "i.invoice_type='LAB' AND i.doctor_id=$1" : "i.invoice_type='CLINIC' AND i.patient_id=$1"); }
-    return list(this.db, query, { select: `${INVOICE_SELECT}, CURRENT_DATE - i.invoice_date days_outstanding`, from: INVOICE_FROM, where, params, search: ['i.invoice_number', 'p.full_name', 'd.full_name'], filters: { invoice_type: 'i.invoice_type', patient_id: 'i.patient_id', doctor_id: 'i.doctor_id' }, date: 'i.invoice_date', sort: { balance: 'b.balance' }, defaultSort: 'i.invoice_date, i.invoice_number' }, max);
+    return list(this.db, query, { select: `${INVOICE_SELECT}, CURRENT_DATE - i.invoice_date days_outstanding`, from: INVOICE_FROM, lean: 'invoices i', where, params, search: ['i.invoice_number', ['i.patient_id', 'patients', ['full_name']], ['i.doctor_id', 'doctors', ['full_name']]], filters: { invoice_type: 'i.invoice_type', patient_id: 'i.patient_id', doctor_id: 'i.doctor_id' }, date: 'i.invoice_date', sort: { balance: 'balance' }, defaultSort: 'i.invoice_date, i.invoice_number' }, max);
   }
   /** Prints what the same filters show on screen: ?format=list is one table, ?format=invoices is every invoice in one file. ?view=outstanding for unpaid ones. */
   @Can('invoices.view') @Get('print')
@@ -172,7 +173,7 @@ class InvoicesController {
     await this.db.tx(async (q) => {
       const i = await find(q, 'invoices', id, 'Invoice', true);
       if (i.status === 'VOID') throw new ConflictException('This invoice is already deleted');
-      const b = (await q.one('SELECT * FROM v_invoice_balances WHERE invoice_id=$1', [id]))!;
+      const b = (await q.one(`SELECT ${paidOn()} paid_amount, ${creditedOn()} credited_amount, ${balanceOf()} balance FROM invoices i WHERE i.id=$1`, [id]))!;
       if (cents(b.paid_amount) > 0n) throw new UnprocessableEntityException(`Refund the ${pkr(b.paid_amount)} received on this invoice first. Then you can delete it`);
       await q.update('invoices', id, { status: 'VOID', voided_at: new Date(), voided_by: me.id, void_reason: reason });
       if (i.issued_at) await post(q, me, billingParty(i as any), { date: today(), type: 'INVOICE_VOID', refType: 'invoice', refId: id, credit: cents(b.balance), description: `Void of invoice ${i.invoice_number}` });
@@ -185,7 +186,7 @@ class InvoicesController {
     await this.db.tx(async (q) => {
       const i = await find(q, 'invoices', id, 'Invoice', true);
       if (['DRAFT', 'VOID'].includes(i.status)) throw new UnprocessableEntityException('Only issued invoices can be credited');
-      const { balance } = (await q.one('SELECT balance FROM v_invoice_balances WHERE invoice_id=$1', [id]))!;
+      const { balance } = (await q.one(`SELECT ${balanceOf()} balance FROM invoices i WHERE i.id=$1`, [id]))!;
       if (cents(b.amount) > cents(balance)) throw new UnprocessableEntityException(`The credit cannot exceed the ${pkr(balance)} still owed. If the invoice is already paid, refund the payment first.`);
       const n = await q.insert('credit_notes', { ...b, invoice_id: id, approved_by: me.id, credit_note_number: await nextNumber(q, 'CREDIT_NOTE') });
       await post(q, me, billingParty(i as any), { date: n.credit_date, type: 'CREDIT_NOTE', refType: 'credit_note', refId: n.id, credit: cents(b.amount), description: `Credit note ${n.credit_note_number} on ${i.invoice_number}` });

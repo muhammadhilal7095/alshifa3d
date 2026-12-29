@@ -1,4 +1,5 @@
 import { Body, ConflictException, Controller, Delete, ForbiddenException, Get, Headers, Module, NotFoundException, Param, Patch, Post, Query } from '@nestjs/common';
+import { balanceOf, paidOn } from '../common/balances';
 import { Actor, Can, Me } from '../common/auth';
 import { list, Query as Qs, today } from '../common/list';
 import { dropFiles } from '../common/files';
@@ -38,7 +39,7 @@ class PatientsController {
   all(@Query() query: Qs) {
     return list(this.db, query, {
       select: 'p.*, d.full_name primary_doctor', from: 'patients p LEFT JOIN patient_doctors pd ON pd.patient_id=p.id AND pd.is_primary AND pd.end_date IS NULL LEFT JOIN doctors d ON d.id=pd.doctor_id',
-      search: ['p.full_name', 'p.patient_code', 'p.phone', 'p.father_name'], filters: { status: 'p.status', gender: 'p.gender' }, date: 'p.registration_date',
+      lean: 'patients p', search: ['p.full_name', 'p.patient_code', 'p.phone', 'p.father_name'], filters: { status: 'p.status', gender: 'p.gender' }, date: 'p.registration_date',
       sort: { full_name: 'p.full_name', created_at: 'p.created_at', patient_code: 'p.patient_code' }, defaultSort: 'p.created_at DESC',
     });
   }
@@ -103,7 +104,7 @@ class PatientsController {
   }
   @Can('invoices.view') @Get(':id/invoices')
   invoices(@Param('id') id: string, @Query() query: Qs) {
-    return list(this.db, query, { select: 'i.*, b.paid_amount, b.balance', from: 'invoices i JOIN v_invoice_balances b ON b.invoice_id=i.id', where: ['i.patient_id=$1', "i.status<>'VOID'"], params: [id], sort: {}, defaultSort: 'i.invoice_date DESC, i.created_at DESC' });
+    return list(this.db, query, { select: `i.*, ${paidOn()} paid_amount, ${balanceOf()} balance`, from: 'invoices i', lean: 'invoices i', where: ['i.patient_id=$1', "i.status<>'VOID'"], params: [id], sort: {}, defaultSort: 'i.invoice_date DESC, i.created_at DESC' });
   }
   @Can('payments.view') @Get(':id/payments')
   payments(@Param('id') id: string, @Query() query: Qs) {

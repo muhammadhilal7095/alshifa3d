@@ -51,15 +51,15 @@ async function fromPg(): Promise<Source> {
 /** One SQL file that phpMyAdmin imports into an empty MySQL or MariaDB database. */
 async function* dump(): AsyncGenerator<string> {
   const files = (await readdir(sqlDir)).filter((f) => /^\d.*\.sql$/.test(f)).sort();
-  const schema = (await Promise.all(files.map((f) => readFile(path.join(sqlDir, f), 'utf8')))).join('\n');
+  const parts = await Promise.all(files.map((f) => readFile(path.join(sqlDir, f), 'utf8'))), schema = parts.join('\n');
   const tables = [...schema.matchAll(/^CREATE TABLE IF NOT EXISTS (\w+) \(/gm)].map((m) => m[1]).filter((t) => !SKIP.includes(t));
   const db = await (isMysql ? fromMysql() : fromPg());
   try {
     yield [`-- AL SHIFA, all records. For an EMPTY MySQL or MariaDB database. PRIVATE: it holds patients' details.`,
       'SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;', "SET time_zone='+05:00', sql_mode='STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION,PIPES_AS_CONCAT', foreign_key_checks=0;",
-      'CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(190) PRIMARY KEY, applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;', schema,
+      'CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(190) PRIMARY KEY, applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;', parts[0],
       '-- Stops with "Duplicate entry STOP" when the database is already in use, so nothing in it can be mixed up.',
-      "INSERT INTO schema_migrations(name) SELECT 'STOP - this database already has records, nothing was changed' FROM (SELECT 1 x UNION ALL SELECT 2) two WHERE EXISTS (SELECT 1 FROM users);",
+      "INSERT INTO schema_migrations(name) SELECT 'STOP - this database already has records, nothing was changed' FROM (SELECT 1 x UNION ALL SELECT 2) two WHERE EXISTS (SELECT 1 FROM users);", ...parts.slice(1),
       'START TRANSACTION;', ''].join('\n');
     let total = 0;
     for (const t of tables) {

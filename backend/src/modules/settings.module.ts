@@ -70,8 +70,8 @@ class AuditController {
   @Can('audit.view') @Get()
   all(@Query() query: Qs) {
     return list(this.db, query, {
-      select: 'a.*, u.full_name user_name', from: 'activity_logs a LEFT JOIN users u ON u.id=a.user_id', search: ['u.full_name', 'a.action', 'a.module'],
-      filters: { module: 'a.module', user_id: 'a.user_id', record_id: 'a.record_id', action: 'a.action' }, date: "(a.created_at AT TIME ZONE 'Asia/Karachi')::date", sort: { created_at: 'a.created_at' }, defaultSort: 'a.created_at DESC',
+      select: 'a.*, u.full_name user_name', from: 'activity_logs a LEFT JOIN users u ON u.id=a.user_id', lean: 'activity_logs a', search: [['a.user_id', 'users', ['full_name']], 'a.action', 'a.module'],
+      filters: { module: 'a.module', user_id: 'a.user_id', record_id: 'a.record_id', action: 'a.action' }, moment: 'a.created_at', sort: { created_at: 'a.created_at' }, defaultSort: 'a.created_at DESC',
     });
   }
 }

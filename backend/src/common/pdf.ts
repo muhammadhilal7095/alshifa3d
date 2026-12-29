@@ -39,14 +39,17 @@ function toBuffer(doc: Doc): Promise<Buffer> {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const show = (x: unknown) => { if (x === null || x === undefined || x === '') return '-'; const t = String(x), d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t); return d ? `${d[3]} ${MONTHS[Number(d[2]) - 1]} ${d[1]}` : t; };
 
+/** A long print lets other people's work through now and then. */
+const breathe = () => new Promise<void>((go) => { setImmediate(go); });
+
 /** One file holding each document in turn, every one starting on its own page. */
-function a4(specs: PdfSpec[], biz: Row): Promise<Buffer> {
+async function a4(specs: PdfSpec[], biz: Row): Promise<Buffer> {
   const [s] = specs;
   const doc = new PDFDocument({ size: 'A4', margin: 42, bufferPages: true, info: { Title: specs.length > 1 ? `${specs.length} documents` : `${s.title} ${s.number ?? ''}`.trim(), Author: biz.business_name } });
-  specs.forEach((x, i) => { if (i) doc.addPage(); drawA4(doc, { ...x, signatures: x.signatures?.map((l) => (l === '@authorized' ? biz.signature_label : l)) }, biz); });
+  for (const [i, x] of specs.entries()) { if (i) { doc.addPage(); await breathe(); } await drawA4(doc, { ...x, signatures: x.signatures?.map((l) => (l === '@authorized' ? biz.signature_label : l)) }, biz); }
   return toBuffer(doc);
 }
-function drawA4(doc: Doc, s: PdfSpec, biz: Row) {
+async function drawA4(doc: Doc, s: PdfSpec, biz: Row) {
   const first = doc.bufferedPageRange().count - 1, L = 42, W = doc.page.width - 84, R = L + W, PAD = 8, bottom = doc.page.height - 58;
   let y = 0;
   /** One line of text that shrinks to fit, centred on a row of height h. Every amount uses the same right edge. */
@@ -111,13 +114,14 @@ function drawA4(doc: Doc, s: PdfSpec, biz: Row) {
   y = Math.max(top + boxH, after) + 16;
 
   // Ruled tables
-  const table = (columns: Column[], rows: Row[]) => {
+  const table = async (columns: Column[], rows: Row[]) => {
     const no = s.numbered ? 26 : 0, cols = [...(no ? [{ label: 'No.', key: '#', w: no, align: 'center' as const }] : []), ...columns.map((c) => ({ ...c, w: c.width * (W - no) }))];
     let from = y;
     const head = () => { from = y; doc.rect(L, y, W, 23).lineWidth(0.8).fillAndStroke(SHADE, EDGE); let cx = L; for (const c of cols) { line(c.label, cx + (c.key === '#' ? 2 : PAD - 2), y, c.w - (c.key === '#' ? 4 : 2 * PAD - 4), 23, { bold: true, size: 8.5, align: c.align }); cx += c.w; } y += 23; };
     const frame = () => { let cx = L; for (const c of cols) { rule(cx, from, cx, y, EDGE); cx += c.w; } rule(R, from, R, y, EDGE); rule(L, y, R, y, EDGE); };
     head();
-    rows.forEach((r, n) => {
+    for (const [n, r] of rows.entries()) {
+      if (n && n % 60 === 0) await breathe();
       doc.font('Helvetica').fontSize(9);
       const strong = !!r.strong, value = (k: string) => (strong && !r[k] ? '' : show(r[k])), font = strong ? 'Helvetica-Bold' : 'Helvetica';
       doc.font(font).fontSize(9);
@@ -133,16 +137,16 @@ function drawA4(doc: Doc, s: PdfSpec, biz: Row) {
         cx += c.w;
       }
       y += h; rule(L, y, R, y);
-    });
+    }
     if (!rows.length) { line('No records for this selection.', L + PAD, y, W - 2 * PAD, 26, { color: MUTED }); y += 26; }
     frame(); y += 12;
   };
-  if (s.columns) table(s.columns, s.rows ?? []);
+  if (s.columns) await table(s.columns, s.rows ?? []);
   for (const part of s.sections ?? []) {
     const noteH = part.note ? doc.font('Helvetica').fontSize(8.5).heightOfString(part.note, { width: W }) + 5 : 0;
     need(22 + noteH + 23 + 22); line(part.title, L, y, W, 18, { bold: true, size: 12 }); y += 21;
     if (part.note) { doc.font('Helvetica').fontSize(8.5).fillColor(MUTED).text(part.note, L, y, { width: W }); y += noteH; }
-    table(part.columns, part.rows); y += 6;
+    await table(part.columns, part.rows); y += 6;
   }
 
   // Totals on the right, words and notes on the left

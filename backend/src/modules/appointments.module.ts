@@ -37,7 +37,7 @@ class AppointmentsController {
 
   @Can('appointments.view') @Get()
   all(@Query() query: Qs) {
-    return list(this.db, query, { select: SELECT, from: FROM, search: ['p.full_name', 'a.appointment_number', 'p.phone'], filters: { status: 'a.status', doctor_id: 'a.doctor_id', patient_id: 'a.patient_id' }, date: 'a.appointment_date', sort: { appointment_date: 'a.appointment_date' }, defaultSort: 'a.appointment_date DESC, a.start_time DESC' });
+    return list(this.db, query, { select: SELECT, from: FROM, lean: 'appointments a', search: ['a.appointment_number', ['a.patient_id', 'patients', ['full_name', 'phone']]], filters: { status: 'a.status', doctor_id: 'a.doctor_id', patient_id: 'a.patient_id' }, date: 'a.appointment_date', sort: { appointment_date: 'a.appointment_date' }, defaultSort: 'a.appointment_date DESC, a.start_time DESC' });
   }
   @Can('appointments.view') @Get('calendar')
   calendar(@Query() query: Qs) {

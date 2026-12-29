@@ -32,7 +32,7 @@ class TreatmentsController {
   }
   @Can('treatments.view') @Get()
   all(@Query() query: Qs) {
-    return list(this.db, query, { select: SELECT, from: FROM, search: ['p.full_name', 'p.patient_code', 't.treatment_name', 'd.full_name'], filters: { status: 't.status', doctor_id: 't.doctor_id', patient_id: 't.patient_id' }, date: 't.treatment_date', sort: { treatment_date: 't.treatment_date' }, defaultSort: 't.treatment_date DESC, t.created_at DESC' });
+    return list(this.db, query, { select: SELECT, from: FROM, lean: 'treatments t', search: [['t.patient_id', 'patients', ['full_name', 'patient_code']], 't.treatment_name', ['t.doctor_id', 'doctors', ['full_name']]], filters: { status: 't.status', doctor_id: 't.doctor_id', patient_id: 't.patient_id' }, date: 't.treatment_date', sort: { treatment_date: 't.treatment_date' }, defaultSort: 't.treatment_date DESC, t.created_at DESC' });
   }
   @Can('treatments.view') @Get('patient/:patientId') byPatient(@Param('patientId') patient_id: string, @Query() query: Qs) { return this.all({ ...query, patient_id }); }
   @Can('treatments.view') @Get(':id')
