@@ -7,6 +7,7 @@ import { EnvelopeInterceptor, ErrorFilter } from './common/http';
 import { DatabaseModule, Db } from './database/db';
 import { AppointmentsModule } from './modules/appointments.module';
 import { AuthModule } from './modules/auth.module';
+import { BackupModule } from './modules/backup.module';
 import { ClinicModule } from './modules/clinic.module';
 import { DoctorsModule } from './modules/doctors.module';
 import { DocumentsModule } from './modules/documents.module';
@@ -33,7 +34,7 @@ class HealthController {
   imports: [
     DatabaseModule, ScheduleModule.forRoot(), ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]),
     AuthModule, UsersModule, SettingsModule, DocumentsModule, DoctorsModule, PatientsModule, ServicesModule, AppointmentsModule, ClinicModule, LaboratoryModule, LabSheetModule,
-    InvoicesModule, PaymentsModule, PayrollModule, ExpensesModule, ReportsModule, JobsModule,
+    InvoicesModule, PaymentsModule, PayrollModule, ExpensesModule, ReportsModule, JobsModule, BackupModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }, { provide: APP_INTERCEPTOR, useClass: EnvelopeInterceptor }, { provide: APP_FILTER, useClass: ErrorFilter }],

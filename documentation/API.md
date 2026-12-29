@@ -68,3 +68,12 @@ Salaries need no approval, so the blueprint's `/payroll/:id/approve` is gone. In
 `report=full` is the whole business on one document (summary, profit and loss, doctors, patients, orders, payments, expenses, salaries) and is printed only as `format=pdf`. It is called a daily, monthly or yearly report when `from` and `to` are one day, a whole month or a whole year. Periods longer than 62 days are added up by month. Salaries of single employees are in it only for people with `salary.view`.
 
 `report=doctor-ledger&format=pdf` prints all doctors on one list; with `doctor_id` it prints that doctor's account, and with `each=true` one account for every doctor in one file.
+
+## Backups (Super Admin only)
+
+| Request | What it does |
+| --- | --- |
+| `GET /backups` | The daily backups, the last download and how many files were uploaded |
+| `GET /backups/now` | Everything as it is now, as `.sql.gz` for an empty MySQL database |
+| `GET /backups/:date` | The backup of one day |
+| `GET /backups/files` | Uploaded pictures and PDFs in one zip |

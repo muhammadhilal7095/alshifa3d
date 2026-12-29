@@ -6,6 +6,7 @@ import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, fileUrl, refresh, Row, useGet } from '@/lib/api';
 import { fdatetime } from '@/lib/format';
 import { MeContext, User } from '@/lib/me';
+import { warm, warmAll } from '@/lib/warm';
 import { Tooth } from './brand';
 import { FormModal } from './form';
 import { isAt, NAV, placeOf } from './nav';
@@ -35,9 +36,17 @@ function Account({ me, onPassword, onLogout }: { me: User; onPassword: () => voi
     {open && <><div className="fixed inset-0 z-30" onClick={() => setOpen(false)} /><div className="drop absolute right-0 z-40 mt-2 w-56 overflow-hidden rounded-xl border border-line bg-surface shadow-xl"><div className="border-b border-line px-4 py-3 sm:hidden"><div className="font-semibold">{me.name}</div><div className="text-xs text-muted">{me.role}</div></div><button type="button" className={line} onClick={() => { setOpen(false); onPassword(); }}><KeyRound size={17} className="text-brand" />Change password</button><button type="button" className={`${line} border-t border-line text-bad`} onClick={onLogout}><LogOut size={17} />Sign out</button></div></>}</div>;
 }
 
+/** Who was signed in on this computer, so the page can start before the server has answered. The server still checks every request. */
+const KEPT = 'me';
+const kept = (): User | null => { try { return JSON.parse(localStorage.getItem(KEPT) ?? 'null'); } catch { return null; } };
+const keep = (u: User | null) => { try { if (u) localStorage.setItem(KEPT, JSON.stringify(u)); else localStorage.removeItem(KEPT); } catch { /* storage is off */ } };
+
 export function Shell({ children }: { children: ReactNode }) {
   const path = usePathname();
-  const { data, error } = useGet<{ user: User }>('/auth/me');
+  const { data: answer, error } = useGet<{ user: User }>('/auth/me'), [before, setBefore] = useState<User | null>(null), user = answer?.user ?? before, data = user && { user };
+  useLayoutEffect(() => setBefore(kept()), []);
+  useEffect(() => { if (answer) keep(answer.user); }, [answer]);
+  useEffect(() => { if (error?.status === 401) keep(null); }, [error]);
   const { data: biz } = useGet<Row>(data ? '/settings/business' : null);
   const { data: figures } = useGet<Row>(data?.user.permissions.includes('dashboard.view') && !data.user.must_change_password ? '/reports/dashboard' : null);
   const [menu, setMenu] = useState(false), [pw, setPw] = useState(false), [slim, setSlim] = useState(() => { try { return localStorage.getItem('menu') === 'small'; } catch { return false; } }); // the computer remembers a small menu; nothing of it is drawn on the server
@@ -45,11 +54,19 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => setMenu(false), [path]);
   // Each page rises softly into place. It is moved, not rebuilt, so a popup that is open over it stays.
   const page = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { if (!matchMedia('(prefers-reduced-motion: reduce)').matches) page.current?.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }); }, [path]);
+  useLayoutEffect(() => { if (!matchMedia('(prefers-reduced-motion: reduce)').matches) page.current?.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 160, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }); }, [path]);
+  // Once this page is ready, the other menu pages are fetched ahead.
+  const permissions = answer && !answer.user.must_change_password ? answer.user.permissions : null, allowed = permissions?.join();
+  useEffect(() => {
+    if (!permissions) return;
+    const t = setTimeout(() => void warmAll(NAV.flatMap(([, xs]) => xs).filter(([href, , , p]) => !isAt(path, href) && p.some((x) => permissions.includes(x))).map(([href]) => href), permissions), 1200);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allowed]);
   if (error && error.status !== 401) return <div className="mx-auto mt-24 max-w-md p-4"><Note>{error.message}</Note><Button className="mt-3" onClick={() => refresh()}>Try again</Button></div>;
   if (!data) return <Loading />;
   const me = data.user, place = placeOf(path);
-  const logout = async () => { await api.post('/auth/logout').catch(() => {}); location.href = '/login'; };
+  const logout = async () => { await api.post('/auth/logout').catch(() => {}); keep(null); location.href = '/login'; };
   const wide = `transition-opacity duration-200 ${slim ? 'lg:opacity-0' : ''}`, unpaid = figures?.salary ? Number(figures.salary.people) - Number(figures.salary.paid_people) : 0;
   /** Beside an entry: how many there are, or in amber what still has to be done. */
   const notes: Record<string, [string, boolean] | undefined> = figures ? { '/doctors': [figures.counts.doctors, false], '/patients': [figures.counts.patients, false], '/payroll': unpaid > 0 ? [`${unpaid} unpaid`, true] : undefined } : {};
@@ -64,7 +81,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <div className={`min-w-0 whitespace-nowrap ${wide}`}><div className="truncate text-lg font-bold leading-tight tracking-tight">{biz?.business_name ?? 'AL SHIFA'}</div><div className="text-xs text-[#b5d6d7]">Dental clinic and lab</div></div>
             <button className="ml-auto rounded-lg p-1.5 hover:bg-white/10 lg:hidden" aria-label="Close menu" onClick={() => setMenu(false)}><X size={18} /></button>
           </div>
-          <nav aria-label="Main" className="relative z-10 px-3 py-3 [&_:focus-visible]:outline-white">{groups.map(([g, xs], i) => <div key={g} className={i ? 'mt-3' : ''}>{g && <div className="relative flex items-center gap-2.5 overflow-hidden whitespace-nowrap px-2 pb-1.5 text-xs font-semibold text-[#a5cfd0]"><span className={wide}>{g}</span><span aria-hidden className={`h-px flex-1 bg-white/12 ${wide}`} /><span aria-hidden className={`absolute inset-x-2 top-2 h-px bg-white/15 transition-opacity duration-200 max-lg:hidden ${slim ? '' : 'opacity-0'}`} /></div>}{xs.map(([href, text, Icon]) => { const on = isAt(path, href), note = notes[href]; return <Link key={href} href={href} title={slim ? text : undefined} aria-current={on ? 'page' : undefined} className={`group mb-1 flex items-center gap-3 overflow-hidden rounded-xl p-1.5 font-medium transition-colors duration-200 ${on ? 'bg-white font-semibold text-brand-dark shadow-lg shadow-black/20' : 'text-[#e3f1f1] hover:bg-white/10 hover:text-white'}`}><span aria-hidden className={`grid size-9 shrink-0 place-items-center rounded-lg transition-colors ${on ? 'bg-[linear-gradient(145deg,#12868d,#07505a)] text-white' : 'bg-white/10 group-hover:bg-white/20'}`}><Icon size={18} strokeWidth={1.9} /></span><span className={`min-w-0 flex-1 truncate ${wide}`}>{text}</span>{note && <span className={`num mr-1 shrink-0 rounded-md px-1.5 py-0.5 text-xs font-semibold ${wide} ${note[1] ? 'bg-[#fdeccb] text-[#7a4a00]' : on ? 'bg-brand-soft text-brand-dark' : 'bg-white/12 text-[#d5eaea]'}`}>{note[0]}</span>}</Link>; })}</div>)}</nav>
+          <nav aria-label="Main" className="relative z-10 px-3 py-3 [&_:focus-visible]:outline-white">{groups.map(([g, xs], i) => <div key={g} className={i ? 'mt-3' : ''}>{g && <div className="relative flex items-center gap-2.5 overflow-hidden whitespace-nowrap px-2 pb-1.5 text-xs font-semibold text-[#a5cfd0]"><span className={wide}>{g}</span><span aria-hidden className={`h-px flex-1 bg-white/12 ${wide}`} /><span aria-hidden className={`absolute inset-x-2 top-2 h-px bg-white/15 transition-opacity duration-200 max-lg:hidden ${slim ? '' : 'opacity-0'}`} /></div>}{xs.map(([href, text, Icon]) => { const on = isAt(path, href), note = notes[href]; return <Link key={href} href={href} onPointerEnter={() => void warm(href, me.permissions)} title={slim ? text : undefined} aria-current={on ? 'page' : undefined} className={`group mb-1 flex items-center gap-3 overflow-hidden rounded-xl p-1.5 font-medium transition-colors duration-200 ${on ? 'bg-white font-semibold text-brand-dark shadow-lg shadow-black/20' : 'text-[#e3f1f1] hover:bg-white/10 hover:text-white'}`}><span aria-hidden className={`grid size-9 shrink-0 place-items-center rounded-lg transition-colors ${on ? 'bg-[linear-gradient(145deg,#12868d,#07505a)] text-white' : 'bg-white/10 group-hover:bg-white/20'}`}><Icon size={18} strokeWidth={1.9} /></span><span className={`min-w-0 flex-1 truncate ${wide}`}>{text}</span>{note && <span className={`num mr-1 shrink-0 rounded-md px-1.5 py-0.5 text-xs font-semibold ${wide} ${note[1] ? 'bg-[#fdeccb] text-[#7a4a00]' : on ? 'bg-brand-soft text-brand-dark' : 'bg-white/12 text-[#d5eaea]'}`}>{note[0]}</span>}</Link>; })}</div>)}</nav>
           <Tooth className={`pointer-events-none mx-auto mt-auto w-32 shrink-0 text-white transition-opacity duration-200 max-lg:hidden [@media(max-height:760px)]:hidden ${slim ? 'opacity-0' : 'opacity-[0.06]'}`} />
           <div className="mt-auto shrink-0 p-3 pt-2"><div className="flex items-center gap-2.5 overflow-hidden rounded-xl border border-white/12 bg-white/[0.07] p-[5px]">
             <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-white font-bold text-brand">{me.name.charAt(0).toUpperCase()}</span>

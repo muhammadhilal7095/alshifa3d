@@ -19,7 +19,7 @@ export function parseLink(link: string) {
 
 export function mysqlPool(link: string): mysql.Pool {
   const pool = mysql.createPool({
-    ...parseLink(link), charset: 'utf8mb4_unicode_ci', timezone: '+05:00', dateStrings: ['DATE'], connectionLimit: 10, maxIdle: 3, idleTimeout: 30_000, enableKeepAlive: true, connectTimeout: 15_000,
+    ...parseLink(link), charset: 'utf8mb4_unicode_ci', timezone: '+05:00', dateStrings: ['DATE'], connectionLimit: 10, maxIdle: 10, idleTimeout: 60_000, enableKeepAlive: true, connectTimeout: 15_000,
     // Amounts stay text, so money never passes through floating point. A whole number one digit wide is a yes or no.
     typeCast(field, next) {
       if (['TINY', 'LONG', 'LONGLONG'].includes(field.type) && field.length === 1) { const v = field.string(); return v === null ? null : v !== '0'; }

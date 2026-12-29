@@ -80,3 +80,8 @@ test('cross-site writes are refused and the audit trail hides password hashes', 
   assert.ok(logs.length > 5); assert.ok(!JSON.stringify(logs).includes('argon2'));
   assert.ok(!JSON.stringify(await s.admin.get('/users')).includes('password_hash'));
 });
+
+test('long answers are compressed and still correct', async () => {
+  const r = await s.admin.send('GET', '/roles/permissions'); assert.equal(r.headers.get('content-encoding'), 'gzip'); assert.ok(r.data.length > 20);
+  const plain = await s.admin.send('GET', '/roles/permissions', undefined, { 'accept-encoding': 'identity' }); assert.equal(plain.headers.get('content-encoding'), null); assert.deepEqual(plain.data, r.data);
+});

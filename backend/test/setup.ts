@@ -86,6 +86,6 @@ export async function start(suite: string) {
       return admin.post(`/invoices/${i.id}/issue`);
     },
   };
-  return { admin, client, login, makeUser, make, db: app.get(Db), storage, stop: async () => { await app.close(); rmSync(storage, { recursive: true, force: true }); } };
+  return { admin, client, login, makeUser, make, app, db: app.get(Db), storage, stop: async () => { await app.close(); rmSync(storage, { recursive: true, force: true }); } };
 }
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date());

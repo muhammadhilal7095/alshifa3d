@@ -35,6 +35,8 @@ export const api = {
   del: (p: string) => request('DELETE', p).then((r) => r.data),
   upload: (p: string, file: File) => { const f = new FormData(); f.append('file', file); return request('POST', p, f).then((r) => r.data); },
 };
+/** For data fetched ahead: the same shape as useGet keeps, and a refusal never leads to the sign-in page. */
+export async function load(path: string) { const res = await fetch(BASE + path); if (!res.ok) throw new Error(String(res.status)); return res.json(); }
 /** Pass null to skip loading. */
 export function useGet<T = any>(path: string | null) {
   const r = useSWR(path, (p: string) => request('GET', p), { keepPreviousData: true, shouldRetryOnError: false });

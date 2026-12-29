@@ -1,11 +1,12 @@
 'use client';
-import { Plus } from 'lucide-react';
+import { Download, Plus } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
 import { FormEvent, useEffect, useState } from 'react';
 import { FieldDef, FormModal, Input } from '@/components/form';
 import { ListView, Two } from '@/components/list';
-import { Badge, Button, Card, Loading, Modal, PageHeader, Table, Tabs, useAction } from '@/components/ui';
+import { Badge, Button, Card, LinkButton, Loading, Modal, PageHeader, Table, Tabs, useAction } from '@/components/ui';
 import { api, fileUrl, Row, useGet } from '@/lib/api';
-import { fdatetime, hhmm, label, pkr } from '@/lib/format';
+import { fdate, fdatetime, hhmm, label, pkr } from '@/lib/format';
 import { useMe } from '@/lib/me';
 const BUSINESS: FieldDef[] = [{ name: 'business_name', label: 'Business name', required: true }, { name: 'address', label: 'Address', type: 'textarea' }, { name: 'phone', label: 'Phone', half: true }, { name: 'whatsapp', label: 'WhatsApp', half: true }, { name: 'email', label: 'Email', half: true }, { name: 'website', label: 'Website', half: true }, { name: 'lab_name', label: 'Laboratory name (monthly sheet)', required: true }, { name: 'lab_address', label: 'Laboratory address and phone (monthly sheet)', type: 'textarea' }, { name: 'clinic_open', label: 'Clinic opens', type: 'time', required: true, half: true }, { name: 'clinic_close', label: 'Clinic closes', type: 'time', required: true, half: true }, { name: 'slot_minutes', label: 'Appointment slot (minutes)', type: 'number', required: true, half: true }];
 const SERVICE: FieldDef[] = [{ name: 'service_code', label: 'Code', required: true, half: true }, { name: 'department', label: 'Department', type: 'select', required: true, half: true, options: [{ value: 'CLINIC', label: 'Clinic' }, { value: 'LAB', label: 'Laboratory' }, { value: 'BOTH', label: 'Both' }] }, { name: 'service_name', label: 'Name', required: true }, { name: 'default_unit_price', label: 'Price', type: 'money', required: true, half: true }, { name: 'unit_name', label: 'Unit', required: true, half: true }, { name: 'category', label: 'Category' }, { name: 'description', label: 'Description', type: 'textarea' }];
@@ -51,7 +52,15 @@ function Audit() {
   const [m, setM] = useState<Row | null>(null);
   return <><ListView path="/audit-logs" onRow={setM} limit={50} filters={[{ name: 'module', label: 'Module', options: ['invoices', 'payments', 'payroll', 'employees', 'expenses', 'users', 'roles', 'settings', 'patients', 'doctors', 'laboratory', 'clinic', 'appointments', 'services', 'reports', 'auth'] }, { name: 'from', label: 'From', date: true }, { name: 'to', label: 'To', date: true }]} columns={[{ head: 'When', cell: (r) => fdatetime(r.created_at) }, { head: 'User', cell: (r) => r.user_name ?? 'System' }, { head: 'Action', cell: (r) => label(r.action) }, { head: 'Module', cell: (r) => label(r.module.toUpperCase()) }, { head: 'IP address', cell: (r) => r.ip_address }]} />{m && <Modal wide title={`${label(m.action)}, ${fdatetime(m.created_at)}`} onClose={() => setM(null)}>{(['old_values', 'new_values'] as const).map((k) => <div key={k} className="mb-4"><h3 className="mb-1 font-semibold">{k === 'old_values' ? 'Before' : 'After'}</h3><pre className="max-h-72 overflow-auto rounded-lg bg-canvas p-3 text-xs">{m[k] ? JSON.stringify(m[k], null, 2) : 'Nothing recorded'}</pre></div>)}</Modal>}</>;
 }
+const size = (n: number) => (n < 1_000_000 ? `${Math.max(1, Math.round(n / 1000))} KB` : `${(n / 1_000_000).toFixed(1)} MB`);
+function Backup() {
+  const { data } = useGet<Row>('/backups'); if (!data) return <Loading />;
+  return <div className="grid items-start gap-4 lg:grid-cols-2"><Card title="Keep a copy on your computer"><p className="mb-3 text-muted">Do this every week. Keep the file private: it holds all patient and money records.</p>
+    <div className="flex flex-wrap gap-2"><LinkButton external variant="primary" href={fileUrl('/backups/now')}><Download size={16} />Download backup</LinkButton>{data.files > 0 && <LinkButton external href={fileUrl('/backups/files')}><Download size={16} />Pictures and files ({size(data.files_size)})</LinkButton>}</div>
+    <p className="mt-3 text-[13px] text-muted">Last download: {data.last_download ? fdatetime(data.last_download) : 'never'}</p></Card>
+    <Card title="Automatic backups" flush><p className="px-4 py-3 text-muted">Made every day by itself. The last 30 days are kept, and one for each month.</p>{data.saved.length ? <Table head={['Date', ['Size', 'right'], '']}>{data.saved.map((x: Row) => <tr key={x.date}><td>{fdate(x.date)}</td><td className="num text-right">{size(x.size)}</td><td className="text-right"><LinkButton small external variant="ghost" href={fileUrl(`/backups/${x.date}`)}>Download</LinkButton></td></tr>)}</Table> : <p className="px-4 pb-4">The first one is made within an hour.</p>}</Card></div>;
+}
 export default function Settings() {
-  const { can } = useMe(), tabs = ([['services', 'Services and prices', 'services.view'], ['business', 'Business', 'settings.manage'], ['documents', 'Documents and payments', 'settings.manage'], ['users', 'Users', 'users.manage'], ['roles', 'Roles', 'roles.manage'], ['audit', 'Audit log', 'audit.view']] as const).filter((t) => can(t[2])).map(([a, b]): [string, string] => [a, b]), [tab, setTab] = useState(tabs[0]?.[0]);
-  return <><PageHeader title="Settings" sub="Prices, business details, users and what each user may do." /><Tabs tabs={tabs} value={tab} onChange={setTab} />{tab === 'services' && <Services />}{tab === 'business' && <Business />}{tab === 'documents' && <Documents />}{tab === 'users' && <Users />}{tab === 'roles' && <Roles />}{tab === 'audit' && <Audit />}</>;
+  const { can, me } = useMe(), url = useSearchParams(), tabs = ([['services', 'Services and prices', 'services.view'], ['business', 'Business', 'settings.manage'], ['documents', 'Documents and payments', 'settings.manage'], ['users', 'Users', 'users.manage'], ['roles', 'Roles', 'roles.manage'], ['audit', 'Audit log', 'audit.view']] as const).filter((t) => can(t[2])).map(([a, b]): [string, string] => [a, b]).concat(me.roles.includes('Super Admin') ? [['backup', 'Backup']] : []), [tab, setTab] = useState(tabs.find(([k]) => k === url.get('tab'))?.[0] ?? tabs[0]?.[0]);
+  return <><PageHeader title="Settings" sub="Prices, business details, users and what each user may do." /><Tabs tabs={tabs} value={tab} onChange={setTab} />{tab === 'services' && <Services />}{tab === 'business' && <Business />}{tab === 'documents' && <Documents />}{tab === 'users' && <Users />}{tab === 'roles' && <Roles />}{tab === 'audit' && <Audit />}{tab === 'backup' && <Backup />}</>;
 }
