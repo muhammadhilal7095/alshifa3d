@@ -11,7 +11,7 @@ Never write a password or a database link in the code or on GitHub. They belong 
 | Root directory | `./` (the top folder). `backend` works too |
 | Framework | Other |
 | Build command | `npm run build` |
-| Entry file, or start command | `server.js`, or `npm start`. With root directory `backend`: `dist/src/main.js` |
+| Entry file, or start command | `server.js`. Never leave it empty |
 | Node version | 24.x, or 22.x |
 
 | Environment variable | Value |
