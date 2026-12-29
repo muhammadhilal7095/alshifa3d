@@ -15,8 +15,13 @@ function required(name: string, devDefault: string) {
 }
 
 /** Neon's shared "-pooler" address refuses the time zone setting this system needs, so the direct address is used. */
-const direct = (url: string) => url.trim().replace(/-pooler(?=[^/@]*\.neon\.tech)/, '');
-const origins = (list: string) => list.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean).join(',');
+const direct = (link: string) => {
+  const url = link.trim();
+  if (!/^postgres(ql)?:\/\//.test(url)) throw new Error('DATABASE_URL must be a PostgreSQL link that starts with postgresql://');
+  return url.replace(/-pooler(?=[^/@]*\.neon\.tech)/, '');
+};
+/** People open the site with and without www, so both are accepted. The first one is used in emails. */
+const origins = (list: string) => { const xs = list.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean); return [...new Set([...xs, ...xs.filter((o) => /^https:\/\/(?!www\.)/.test(o)).map((o) => o.replace('://', '://www.'))])].join(','); };
 const proxy = env.TRUST_PROXY ?? 'loopback';
 
 export const config = {
@@ -29,6 +34,8 @@ export const config = {
   trustProxy: /^\d+$/.test(proxy) ? Number(proxy) : proxy,
   // Outside the program folder in production, so a new deployment does not delete uploaded files.
   storageDir: path.resolve(projectRoot, env.STORAGE_DIR ?? (production ? path.join(os.homedir(), 'alshifa-files') : 'storage')),
+  /** The built screens. When they are there, this program serves them too, so one website runs everything. */
+  webDir: path.join(projectRoot, 'frontend'),
   migrationsDir: env.MIGRATIONS_DIR ?? path.join(backendRoot, 'migrations'),
   smtpUrl: env.SMTP_URL,
   mailFrom: env.MAIL_FROM,

@@ -1,0 +1,12 @@
+{
+  "name": "al-shifa",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AL SHIFA Dental Management System",
+  "main": "server.js",
+  "scripts": {
+    "build": "npm --prefix backend ci --omit=dev && npm --prefix frontend ci && npm --prefix backend run build && npm --prefix frontend run build",
+    "start": "node server.js"
+  },
+  "engines": { "node": ">=22" }
+}
