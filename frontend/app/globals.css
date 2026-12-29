@@ -47,6 +47,8 @@ td.num { white-space: nowrap; }
 .book td:first-child { min-width: 112px; }
 .control { width: 100%; border: 1px solid #b9cbce; background: #fff; border-radius: 8px; padding: 6px 10px; min-height: 38px; }
 .control:focus { outline: 2px solid var(--color-brand); outline-offset: -1px; border-color: transparent; }
+/* A saved password filled in by the browser keeps the field white */
+.control:-webkit-autofill { -webkit-text-fill-color: var(--color-ink); box-shadow: inset 0 0 0 100px #fff; }
 .control:disabled { background: var(--color-canvas); color: var(--color-muted); }
 select.control { appearance: none; padding-right: 30px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%235b6280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E") no-repeat right 9px center; }
 .control[aria-invalid='true'] { border-color: var(--color-bad); }
