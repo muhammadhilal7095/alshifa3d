@@ -83,6 +83,25 @@ test('dashboard, reports and exports all give the same figures', async () => {
     assert.equal(r.status, 200, `${n} ${f}: ${JSON.stringify(r.body)}`); assert.ok(r.raw.toString('latin1').startsWith(magic), `${n} ${f}`);
   }
   assert.equal((await s.admin.fail('GET', '/reports/constructor')).status, 400);
+
+  // The full report repeats the same figures, for a day, a month and a year.
+  const year = month.slice(0, 4), item = (r: any, sec: string, i: string) => r.sections.find((x: any) => x.title === sec)?.rows.find((x: any) => x.item.startsWith(i))?.amount;
+  const full = await rep('full', `?from=${first}&to=${end}`), whole = await rep('full', `?from=${year}-01-01&to=${year}-12-31`), one = await rep('full', `?from=${today()}&to=${today()}`);
+  assert.deepEqual([one.title, full.title, whole.title, whole.period], ['Daily report', 'Monthly report', 'Yearly report', `Year ${year}`]);
+  assert.equal(item(full, 'Summary', 'Work billed (2 invoices)'), '35000.00'); assert.equal(item(full, 'Summary', 'Money received'), '9000.00'); assert.equal(item(full, 'Summary', 'Money left'), cash.totals.net);
+  assert.equal(item(full, 'Summary', 'Doctors still owe'), '21000.00'); assert.equal(item(full, 'Summary', 'Patients still owe'), '5000.00');
+  assert.deepEqual(full.sections.find((x: any) => x.title === 'Profit and loss').totals, pl.totals);
+  assert.equal(full.sections.find((x: any) => x.title === 'Doctors').totals.closing, '21000.00');
+  assert.ok(full.sections.some((x: any) => x.title === 'Salaries')); assert.ok(!whole.sections.some((x: any) => x.title === 'Expenses'));
+  const yearly = await rep('cash-flow', `?from=${year}-01-01&to=${year}-12-31`);
+  assert.ok(yearly.rows.length <= 12); assert.match(yearly.rows.at(-1).date, new RegExp(`^[A-Z][a-z]+ ${year}$`));
+  const acc = await rep('doctor-ledger', `?doctor_id=${d.id}`); assert.equal(acc.totals.balance, '21000.00'); assert.ok(acc.rows.some((x: any) => x.description.includes(p.full_name)));
+  assert.equal((await s.admin.fail('GET', '/reports/export?report=full&format=xlsx')).status, 400);
+  assert.equal((await s.admin.fail('GET', '/reports/export?report=doctor-ledger&format=pdf&each=true&from=2001-01-01&to=2001-01-31')).status, 400);
+  // Someone without the salary permission gets the full report without each person's salary, whatever they ask for.
+  const role = await s.admin.post('/roles', { name: 'Figures only' }); await s.admin.put(`/roles/${role.id}/permissions`, { permissions: ['reports.financial'] });
+  const acct = await s.makeUser('Figures only', 'figures'), theirs = await acct.get(`/reports/full?from=${first}&to=${end}&salaries=yes`);
+  assert.ok(!theirs.sections.some((x: any) => x.title === 'Salaries'));
 });
 
 test('document numbering is configurable but cannot repeat', async () => {

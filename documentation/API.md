@@ -64,3 +64,7 @@ These return 409 and name a field. Send the request again with that field set to
 Salaries need no approval, so the blueprint's `/payroll/:id/approve` is gone. In `/payroll/:id/payments` and `/slip`, `:id` is one employee's salary record.
 
 `GET /reports/export?report=revenue&format=xlsx|csv|pdf` exports any report with its own filters.
+
+`report=full` is the whole business on one document (summary, profit and loss, doctors, patients, orders, payments, expenses, salaries) and is printed only as `format=pdf`. It is called a daily, monthly or yearly report when `from` and `to` are one day, a whole month or a whole year. Periods longer than 62 days are added up by month. Salaries of single employees are in it only for people with `salary.view`.
+
+`report=doctor-ledger&format=pdf` prints all doctors on one list; with `doctor_id` it prints that doctor's account, and with `each=true` one account for every doctor in one file.

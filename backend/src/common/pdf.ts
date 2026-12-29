@@ -22,6 +22,8 @@ export interface PdfSpec {
   columns?: Column[]; // widths are fractions of the page
   rows?: Row[];
   totals?: [string, string, boolean?][];
+  sections?: { title: string; columns: Column[]; rows: Row[]; note?: string | null }[]; // several tables under each other
+  file?: string; // file name without .pdf
   notes?: string | null;
   signatures?: string[];
 }
@@ -108,14 +110,14 @@ function drawA4(doc: Doc, s: PdfSpec, biz: Row) {
   if (s.stamp) { const bw = half - PAD * 2; doc.roundedRect(L + half + 14 + PAD, top + boxH - 25, bw, 18, 4).lineWidth(1).fillAndStroke(settled ? INK : PAPER, INK); line(s.stamp, L + half + 14 + PAD, top + boxH - 25, bw, 18, { bold: true, align: 'center', color: settled ? PAPER : INK }); }
   y = Math.max(top + boxH, after) + 16;
 
-  // Ruled table
-  if (s.columns) {
-    const no = s.numbered ? 26 : 0, cols = [...(no ? [{ label: 'No.', key: '#', w: no, align: 'center' as const }] : []), ...s.columns.map((c) => ({ ...c, w: c.width * (W - no) }))];
+  // Ruled tables
+  const table = (columns: Column[], rows: Row[]) => {
+    const no = s.numbered ? 26 : 0, cols = [...(no ? [{ label: 'No.', key: '#', w: no, align: 'center' as const }] : []), ...columns.map((c) => ({ ...c, w: c.width * (W - no) }))];
     let from = y;
     const head = () => { from = y; doc.rect(L, y, W, 23).lineWidth(0.8).fillAndStroke(SHADE, EDGE); let cx = L; for (const c of cols) { line(c.label, cx + (c.key === '#' ? 2 : PAD - 2), y, c.w - (c.key === '#' ? 4 : 2 * PAD - 4), 23, { bold: true, size: 8.5, align: c.align }); cx += c.w; } y += 23; };
     const frame = () => { let cx = L; for (const c of cols) { rule(cx, from, cx, y, EDGE); cx += c.w; } rule(R, from, R, y, EDGE); rule(L, y, R, y, EDGE); };
     head();
-    (s.rows ?? []).forEach((r, n) => {
+    rows.forEach((r, n) => {
       doc.font('Helvetica').fontSize(9);
       const strong = !!r.strong, value = (k: string) => (strong && !r[k] ? '' : show(r[k])), font = strong ? 'Helvetica-Bold' : 'Helvetica';
       doc.font(font).fontSize(9);
@@ -132,8 +134,15 @@ function drawA4(doc: Doc, s: PdfSpec, biz: Row) {
       }
       y += h; rule(L, y, R, y);
     });
-    if (!s.rows?.length) { line('No records for this selection.', L + PAD, y, W - 2 * PAD, 26, { color: MUTED }); y += 26; }
+    if (!rows.length) { line('No records for this selection.', L + PAD, y, W - 2 * PAD, 26, { color: MUTED }); y += 26; }
     frame(); y += 12;
+  };
+  if (s.columns) table(s.columns, s.rows ?? []);
+  for (const part of s.sections ?? []) {
+    const noteH = part.note ? doc.font('Helvetica').fontSize(8.5).heightOfString(part.note, { width: W }) + 5 : 0;
+    need(22 + noteH + 23 + 22); line(part.title, L, y, W, 18, { bold: true, size: 12 }); y += 21;
+    if (part.note) { doc.font('Helvetica').fontSize(8.5).fillColor(MUTED).text(part.note, L, y, { width: W }); y += noteH; }
+    table(part.columns, part.rows); y += 6;
   }
 
   // Totals on the right, words and notes on the left
@@ -210,7 +219,7 @@ export async function pdf(q: Q, me: Actor, s: PdfSpec, layout: 'A4' | 'THERMAL' 
   const biz = (await q.one('SELECT * FROM business_settings WHERE id=1'))!;
   const buf = await (layout === 'THERMAL' ? thermal(s, biz) : a4([s], biz));
   await q.insert('document_history', { document_type: s.type, record_id: s.recordId, document_number: s.number, layout, generated_by: me.id });
-  const fname = `${s.number ?? s.title}`.replace(/[^\w-]+/g, '-');
+  const fname = `${s.file ?? s.number ?? s.title}`.replace(/[^\w-]+/g, '-');
   return new StreamableFile(buf, { type: 'application/pdf', length: buf.length, disposition: `inline; filename="${fname}.pdf"` });
 }
 /** Several documents in one file, for printing together. */
