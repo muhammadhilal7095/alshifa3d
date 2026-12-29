@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -37,7 +38,7 @@ export const config = {
   storageDir: path.resolve(projectRoot, env.STORAGE_DIR ?? (production ? path.join(os.homedir(), 'alshifa-files') : 'storage')),
   /** The built screens. When they are there, this program serves them too, so one website runs everything. */
   webDir: path.join(projectRoot, 'frontend'),
-  migrationsDir: env.MIGRATIONS_DIR ?? path.join(backendRoot, 'migrations'),
+  migrationsDir: env.MIGRATIONS_DIR ?? [path.join(backendRoot, 'migrations'), path.resolve(__dirname, '../../migrations')].find((d) => existsSync(d))! /* some hosts keep only the built folder */,
   smtpUrl: env.SMTP_URL,
   mailFrom: env.MAIL_FROM,
   sessionIdleMinutes: Number(env.SESSION_IDLE_MINUTES ?? 120),

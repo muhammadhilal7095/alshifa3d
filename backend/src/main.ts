@@ -39,7 +39,9 @@ function advice(e: any) {
   if (['28P01', '28000', 'ER_ACCESS_DENIED_ERROR'].includes(code)) return 'The database refused the user name or password in DATABASE_URL.';
   if (code === 'ER_DBACCESS_DENIED_ERROR' || code === 'ER_BAD_DB_ERROR') return 'The database name in DATABASE_URL is wrong, or this user may not open it.';
   if (['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EAI_AGAIN', '3D000'].includes(code) || e instanceof AggregateError) return 'The database in DATABASE_URL cannot be reached. Check the address and the port in the link.';
-  return 'The reason is in the runtime log of the hosting panel.';
+  // Without names, addresses, links and folders: this page is public.
+  const safe = text.replace(/\w+:\/\/\S+/g, 'the link').replace(/'[^']*'@'[^']*'/g, 'this user').replace(/(\/[^\s/'"]+)+\//g, '').replace(/\bu\d+_\w+/g, '(name)').split('\n')[0].replace(/[<>&]/g, ' ').slice(0, 220);
+  return `The reason given is: ${[code, safe].filter(Boolean).join(', ')}. The runtime log of the hosting panel has the details.`;
 }
 start().catch((e) => {
   console.error(e?.message === 'EMPTY' ? advice(e) : e);

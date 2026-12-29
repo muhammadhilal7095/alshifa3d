@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"fs.cpSync('migrations','dist/migrations',{recursive:true})\"",
     "start": "node --enable-source-maps dist/src/main.js",
     "db:start": "node dev-db.mjs",
     "migrate": "npm run build && node dist/src/database/migrate.js",
